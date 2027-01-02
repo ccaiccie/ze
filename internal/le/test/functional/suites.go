@@ -246,7 +246,7 @@ var Suites = []Suite{
 		Why:     "managed config; serial, because it shares the kernel routing table with reload",
 	},
 	{Name: suiteL2tp, Args: []string{"l2tp", allTests}, Summary: "run the L2TP suite", Why: "L2TP"},
-	{Name: suiteFirewall, Args: []string{"firewall", allTests}, Summary: "run the firewall suite", Why: "firewall"},
+	{Name: suiteFirewall, Args: []string{"firewall", allTests}, Binaries: needContainerProbe, Summary: "run the firewall suite", Why: "firewall"},
 	{
 		Name: suitePolicy, Args: []string{"policy", allTests},
 		AllowAllSkipped: "policy-routing fixtures require Linux/root (option=needs-linux)",
