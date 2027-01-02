@@ -416,8 +416,8 @@ var scenarioExtras = map[string][]operation{
 		{kind: opExec, peer: peerFRR, command: []string{cmdVtysh, "-c", "graceful-restart prepare ip ospf"}},
 		{kind: opExec, peer: peerFRR, command: []string{"sh", shellErrexitCommand, ospfGRSignalPrepared}},
 		{kind: opWaitContainsAny, peer: "ze", command: zeCommand("show metrics values"), contains: []string{
-			ospfGRHelperExitsMetric + `{family=\"ipv4\",reason=\"flushed\"}`,
-			ospfGRHelperExitsMetric + `{family="ipv4",reason="flushed"}`,
+			ospfGRHelperExitsMetric + `{family=\"ipv4\",network_instance=\"default\",reason=\"flushed\"}`,
+			ospfGRHelperExitsMetric + `{family="ipv4",network_instance="default",reason="flushed"}`,
 		}, timeout: 100 * time.Second},
 		{kind: opWaitContains, peer: peerFRR, command: []string{"sh", shellErrexitCommand, ospfGRReplacementNeighbor}, contains: []string{ospfStateFull}, timeout: 60 * time.Second},
 		{kind: opRequireContains, peer: "ze", command: zeCommand("show ospf neighbor"), contains: []string{zeOSPFNeighborFull, ospfGRBroadcastFRRRouterID}},
