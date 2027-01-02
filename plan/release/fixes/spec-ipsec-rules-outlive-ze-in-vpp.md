@@ -38,14 +38,14 @@ Two rules hold for the whole takeover:
 |-------------|-----|------------------------|-----------|
 | It is killed or crashes, on any host | Runs on | Stay, with their SAs | The takeover |
 | A self-update, which replaces the ze process by `exec` and ends nothing first | Runs on. The next ze replaces it when its release carries another VPP | Stay, with their SAs | The same takeover |
-| A planned restart (`ze request restart`), with systemd | Runs on | ze takes them out on its way out (by reading, not run) | Unchanged. A later part, see C-1 |
+| A planned restart (`ze request restart`), with systemd | Runs on | Stay, with SAs (`LeaveRules`). See `spec-ipsec-rules-outlive-a-planned-restart` | Decided later in `plan/records/ruling-ipsec-drops-rather-than-leaks.md` and closed by `spec-ipsec-rules-outlive-a-planned-restart` |
 | A stop, and `systemctl restart ze`, on any host; `ze request restart` without systemd | Ends with ze | End with VPP | Not concerned |
 
 Thomas ruled on 1 January 2027 that VPP stops when ze stops (`plan/records/ruling-vpp-stops-with-ze.md`). So nothing forwards after a stop.
 
 **This spec also owns the dead binding while ze runs.** When the WAN interface is deleted and made again with the same number, VPP still lists the binding but judges no packet there. Ze takes that listing for a working binding, at a start and while it runs (AC-15, AC-16).
 
-**Nothing here waits for an answer.** The one open question, C-1, concerns the planned restart alone. It is a later part with a spec of its own.
+**Nothing here waits for an answer.** Question C-1 (`ze request restart` with systemd) was later decided in `plan/records/ruling-ipsec-drops-rather-than-leaks.md` and implemented by `spec-ipsec-rules-outlive-a-planned-restart`.
 
 ## Required Reading
 
@@ -78,7 +78,7 @@ Thomas ruled on 1 January 2027 that VPP stops when ze stops (`plan/records/rulin
 - [ ] `docs/research/vpp-deployment-reference.md`, `docs/architecture/vpp-host-tuning.md` - Design decisions on VPP
   → Constraint: a VPP that answers and holds data of Ze is adopted and not killed. So "restart VPP" is no repair for leftover rules.
 - [ ] `plan/records/ruling-vpp-stops-with-ze.md` - what Thomas ruled, and what is still open
-  → Decision: a stop of ze ends VPP on every host. Whether the rules of IPsec stay through `ze request restart` is asked and not answered.
+  → Decision: a stop of ze ends VPP on every host. Question C-1 (whether the rules stay through `ze request restart`) was resolved separately in `plan/records/ruling-ipsec-drops-rather-than-leaks.md` and `spec-ipsec-rules-outlive-a-planned-restart`.
 
 ### RFC Summaries (Scope: protocol)
 - [ ] `standards/rfc/short/rfc4301.md`, and RFC 4301 Sections 4.4.1, 4.4.2.1 and 5 in full text
@@ -126,7 +126,7 @@ The operator sees the finding `doctor-ipsec-spd-interface-conflict`. Its fix is 
 - A VPP that restarted, a first start, and the kernel backend, in every path.
 - A commit that deletes `vpn ipsec` or switches the backend takes everything out of VPP.
 - A bind that VPP refuses for an SPD that does not have Ze's number is a conflict, and that SPD is left alone.
-- An end of ze that runs its cleanup takes the rules and the SAs out of VPP, a planned restart too.
+- An end of ze that deletes `vpn ipsec` (`bye` with reason `removed`) takes the rules and the SAs out of VPP; a planned restart (`ze request restart`) leaves them in place (closed by `spec-ipsec-rules-outlive-a-planned-restart`).
 - A stop of ze sends no Delete to the peer.
 
 **Behavior to change:**
@@ -480,7 +480,7 @@ The kernel backend is unchanged in every row.
 | Event | Rules and SAs in VPP |
 |-------|----------------------|
 | ze is killed or crashes, or a self-update replaces it | All stay, as today. The next ze takes over |
-| ze announces a planned restart with systemd, and its cleanup ends in time | All go, as today. The next start is an ordinary one |
+| ze announces a planned restart with systemd, and its cleanup ends in time | Rules and SAs stay in place (implemented in `spec-ipsec-rules-outlive-a-planned-restart`; before that spec, all went) |
 | The same, and the cleanup does not end in time | What is left stays. The next ze takes over |
 | ze stops | ze takes them out, and then VPP ends |
 | The IPsec plugin restarts inside a running ze | All go, as today |
@@ -807,15 +807,11 @@ none
 
 ### Choices for Thomas
 
-**Nothing in this spec waits for an answer.** One question is open, and it belongs to a later part with a spec of its own. Thomas was asked and has not answered (1 January 2027).
-
-The question: on `ze request restart` with systemd, VPP runs on. Shall the IPsec rules run on in it too?
+**Nothing in this spec waits for an answer.** Question C-1 was resolved by Thomas in `plan/records/ruling-ipsec-drops-rather-than-leaks.md` and implemented in `spec-ipsec-rules-outlive-a-planned-restart`.
 
 | # | Choice | Options | Decision |
 |---|--------|---------|----------|
-| C-1 | The IPsec rules in VPP during a planned restart with systemd | (a) They stay, without keys. Traffic for the tunnels is dropped until they are back, and none leaves in the clear. The WAN stays restricted as the `policy` entries and `unmatched` say. This narrows the decision of 20 October 2026, by which Ze holds no rule after its exit. (b) ze takes them out, as today. Until the next ze binds its rules, a packet for a protected network can leave in the clear | Open |
-
-With (a), Ze puts the holds in and removes the SAs before the restart, and the next ze takes the rules over as after a kill. The engine must then learn from the stop drain that ze itself ends, as the VPP plugin does. The kernel backend does not change. With (b), nothing changes, and both windows of Known Limitations stay.
+| C-1 | The IPsec rules in VPP during a planned restart with systemd | (a) They stay, and VPP keeps forwarding or dropping rather than leaking in the clear. (b) ze takes them out. | Option (a) decided in `plan/records/ruling-ipsec-drops-rather-than-leaks.md` and implemented in `spec-ipsec-rules-outlive-a-planned-restart` |
 
 ## Implementation Steps
 
@@ -900,7 +896,7 @@ The judge approved the design on 1 January 2027 and gave these six points, which
 ## Known Limitations
 - **Rules that no IPsec of this ze uses stay until a person acts** (Thomas, 1 January 2027: "1 A"). The doctor reports them. They can drop traffic that nobody meant to drop, and the old keys stay in VPP.
 - **Between a kill and the next ze, VPP encrypts with the old SAs and without a lifetime.** VPP ends no SA by time (Facts of `ipsec-8-ikev2-child-xfrm.md`). If nobody starts ze again, the keys stay until VPP ends.
-- **A planned restart with systemd has a clear window.** ze takes the rules out, and VPP forwards until the next ze binds its own. It is the later part of C-1. Read, not run.
+- **A planned restart with systemd (resolved).** Resolved in `plan/records/ruling-ipsec-drops-rather-than-leaks.md` and implemented in `spec-ipsec-rules-outlive-a-planned-restart`: the IPsec rules stay in VPP across `ze request restart` so no tunnel traffic leaks in the clear.
 - **At a stop, ze takes the rules out before VPP ends.** VPP can forward without them for that moment. Plugins stop in the reverse order of their dependencies (`StopByTier` in `internal/component/plugin/process/manager.go`), and `ike` names `vpp` as an optional one. Read, not run, and how long it lasts was not measured.
 - **The first boot has a clear window of its own:** the links come up before IPsec binds its rules. `plan/release/fixes/spec-ipsec-links-wait-for-the-spd.md` owns it. This spec does not close it.
 - **VPP's IPv4 outbound lookup can pass over an SPD entry** (fourth Facts row of 2027-01-01). It concerns every entry of Ze, with and without a takeover. It was read on 1 January 2027 and not run. This spec owns the run, and the patch when the run is red (R-9).

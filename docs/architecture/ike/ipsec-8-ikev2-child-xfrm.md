@@ -2018,19 +2018,43 @@ step, or the prune that drops the address, clears it.
 
 
 Ze's SPD is one unit. `applyConfig` installs the catch-all first; engine start
-installs nothing. What the exit does depends on how the engine ends
-([ipsec-7](ipsec-7-ikev2-engine.md#what-an-end-of-the-engine-does-with-the-rules)):
+installs nothing. What `shutdown` does depends on what the daemon announced
+before closing the engine connection and whether the engine was ever in service
+(`rulesAtEnd`, `leaveRules`, `releaseSPD`, `leaveSPD` in
+[ipsec-7](ipsec-7-ikev2-engine.md#what-an-end-of-the-engine-does-with-the-rules)):
 
-- **All goes:** an announced stop on the Linux kernel, a deleted `vpn ipsec`, and an engine
-  that was never in service and found no old rules. The exit stops every peer, removing its
-  Child SA (`stopAllPeers`), then `releaseSPD` removes the operator's entries, and the
-  catch-all LAST. So no Ze entry is in force without the final entry beneath it. Afterwards
-  Ze holds no SPD entry and no SA: it is not acting as an IPsec implementation then (owner
-  decision 2026-10-20).
-- **The rules stay:** every other end, and each stop on VPP. They drop the traffic of the
-  tunnels until the next engine has its own in ("The rules that outlive ze", below). For VPP
-  this is the owner's decision of 2027-01-01. Linux follows the same design rule
-  ([core design](../core-design.md#design-decisions)).
+- **All goes (`rulesGo`):** a `bye` with reason `removed` (deleting `vpn ipsec`)
+  on either dataplane, an announced `stop` drain on a dataplane where a stop
+  does not leave rules (`StopLeavesRules() == false`, the Linux kernel), or an
+  end with neither `removed` nor `restart`/`stop` before `OnAllPluginsReady`
+  when no old rules were found or owed. First `leaveRules` returns `false`,
+  then `shutdown` stops every peer (removing its Child SA, `stopAllPeers`),
+  and `releaseSPD` removes the operator's entries, the catch-all LAST, and calls
+  `takeOldRulesOut` if any old rules remain. So no Ze entry is in force without
+  the final entry beneath it. Afterwards Ze holds no SPD entry and no SA: on
+  Linux it is not acting as an IPsec implementation then (owner decision
+  2026-10-20). (Rules that stay after other exits narrow that decision to an
+  announced stop and a deleted `vpn ipsec`.)
+- **The rules stay (`rulesStay`):** a `restart` drain, any unannounced end once
+  `OnAllPluginsReady` has fired (`ze request plugin restart ike` or a plugin
+  failure), and an announced `stop` drain on VPP (`StopLeavesRules() == true`,
+  because VPP ends with Ze). `leaveRules` calls `LeaveRules()` BEFORE
+  `stopAllPeers` so policies remain in the dataplane; on Linux the SAs still
+  leave so tunnel entries drop traffic until takeover, while on VPP the SAs and
+  bound SPD remain so VPP drops or forwards until it exits. `leaveSPD` removes
+  only XFRM interface entries and the application override guard.
+- **The old rules stay and the new ones go (`oldRulesStay`):** an end with
+  neither `removed` nor `restart`/`stop` before `OnAllPluginsReady` when old
+  rules were found or could not be listed (`s.oldRulesFound`). `leaveRules`
+  calls `LeaveOldRules()` to restore every pre-existing rule (including rules
+  removed during takeover settlement, converting an old VPP tunnel entry into a
+  drop entry because VPP refuses a `PROTECT` policy without an SA, and
+  restoring the Linux forwarding default) and removes every entry added where
+  no old rule stood. `leaveSPD` then leaves the restored entries in place.
+
+<!-- source: internal/component/ike/engine/engine_end.go -- engineEnd, rulesAtEnd, leaveRules, leaveSPD, takeOldRulesOut -->
+<!-- source: internal/component/ike/engine/apply.go -- shutdown, releaseSPD, leavePolicyInterface -->
+<!-- test: internal/component/ike/engine/engine_end_test.go TestHowTheEngineEnds, TestKernelBackendLeavesNoRuleAtAStop, TestEndWhileTheTakeoverWaitsClaimsNoRules -->
 
 In `releaseSPD`, a removal that fails (anything but ENOENT, another peer's ownership refusal, or
 `dataplane.ErrNotSupported`, the backend's answer for an entry it cannot hold, such
