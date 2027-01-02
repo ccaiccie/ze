@@ -1,0 +1,13 @@
+# QUESTION: Do `show config dump` (Encoded and Strip), `show config running`,
+# and the `config` module of `ze request support archive` mask secrets inside a
+# hub template source and unlisted `ze:sensitive` leaves while keeping the rest
+# of the template source and unrelated `source` leaves readable?
+# WHY NOT A UNIT TEST: runs the real hub daemon, `ze show config dump`, live
+# SSH `show config running`, and `ze request support archive` tar.gz generation
+# end to end against a real configuration tree.
+# VALIDATES: spec-fleet-2 AC-20, AC-23.
+option=storage:value=disk
+option=timeout:value=180s
+cmd=foreground:seq=1:exec=le test fixture managed/fleet-template-mask $PORT $PORT2 $PORT3:timeout=180s
+expect=exit:code=0
+expect=stdout:contains=OK: dump, running config and support bundle masked template secrets while keeping template text and unrelated source

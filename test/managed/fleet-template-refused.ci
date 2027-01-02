@@ -1,0 +1,12 @@
+# QUESTION: Do `ze config validate` and a running hub's reload refuse every
+# invalid template source, missing template reference, and server-block group
+# disagreement while keeping the previously served configuration intact?
+# WHY NOT A UNIT TEST: live hub reload (`ze data import`) against a connected
+# managed device verifies that rejected reloads keep both the hub's running
+# configuration and the client's applied/baseline version unchanged.
+# VALIDATES: spec-fleet-2 AC-12, AC-16, AC-19, AC-22, AC-25.
+option=storage:value=disk
+option=timeout:value=180s
+cmd=foreground:seq=1:exec=le test fixture managed/fleet-template-refused $PORT $PORT2 $PORT3:timeout=180s
+expect=exit:code=0
+expect=stdout:contains=OK: validate and commit refused malformed templates and group disagreement while keeping served versions
