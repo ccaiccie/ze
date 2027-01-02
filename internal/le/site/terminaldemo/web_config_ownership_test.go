@@ -97,7 +97,7 @@ func webJourneyFixture(t *testing.T, mode, journey string) string {
 	}
 	t.Setenv("ZE_JOURNEY_TEST_BINARY", executable)
 	bin := filepath.Join(root, "tmp", "terminal-demos", "bin")
-	mustWrite(t, filepath.Join(bin, "ze"), "#!/bin/sh\nexport GORACE=\"$GORACE atexit_sleep_ms=0\"\nexec \"$ZE_JOURNEY_TEST_BINARY\" -test.run=^TestWebJourneyChild$ -- \"$@\"\n")
+	mustWrite(t, filepath.Join(bin, "ze"), "#!/bin/sh\nstage=\"$1\"\nif [ \"$stage\" = \"config\" ] && [ \"$#\" -ge 2 ]; then stage=\"$2\"; fi\nif [ \"$stage\" != \"start\" ] && [ \"$stage\" != \"$ZE_JOURNEY_CHILD_MODE\" ]; then exit 0; fi\nexport GORACE=\"$GORACE atexit_sleep_ms=0\"\nexec \"$ZE_JOURNEY_TEST_BINARY\" -test.run=^TestWebJourneyChild$ -- \"$@\"\n")
 	mustWrite(t, filepath.Join(bin, "agent-browser"), "#!/bin/sh\nif [ \"$#\" -eq 1 ] && [ \"$1\" = close ]; then exit 0; fi\nif [ \"$#\" -eq 2 ] && [ \"$1\" = --ignore-https-errors ] && [ \"$2\" = close ]; then exit 0; fi\ntouch \"$ZE_JOURNEY_CHILD_ROOT/browser-started\"\nexit 71\n")
 	for _, name := range []string{"ze", "agent-browser"} {
 		if err := os.Chmod(filepath.Join(bin, name), 0o700); err != nil {
@@ -156,6 +156,15 @@ func webJourneyAssertJoined(t *testing.T, pid int) {
 	}
 }
 
+func writeWebJourneyPIDFile(root, name string) error {
+	target := filepath.Join(root, name)
+	staged := filepath.Join(root, "."+name+".tmp")
+	if err := os.WriteFile(staged, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(staged, target)
+}
+
 // TestWebJourneyChild is a real subprocess with an observable startup rendezvous
 // and signal-driven exit. It never implements browser rendering or assertions.
 func TestWebJourneyChild(t *testing.T) {
@@ -177,7 +186,7 @@ func TestWebJourneyChild(t *testing.T) {
 		stage = args[1]
 	}
 	if stage == "start" {
-		if err := os.WriteFile(filepath.Join(root, "daemon"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		if err := writeWebJourneyPIDFile(root, "daemon"); err != nil {
 			t.Fatal(err)
 		}
 		if mode == "failed-start" {
@@ -185,10 +194,10 @@ func TestWebJourneyChild(t *testing.T) {
 		}
 	}
 	if stage == mode || (stage == "start" && mode == "readiness") {
-		if err := os.WriteFile(filepath.Join(root, "stalled"), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		if err := writeWebJourneyPIDFile(root, "stalled"); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(4 * time.Second)
+		time.Sleep(4 * time.Second) // sleep(load-model): finite safety exit bounding a stalled child if the parent fails to kill it
 		return
 	}
 	if stage != "start" {
