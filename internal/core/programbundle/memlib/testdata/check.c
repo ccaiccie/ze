@@ -25,6 +25,7 @@
  * environment, so a test reads when and in which order they ran.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -959,6 +960,26 @@ static _Noreturn void become (const char *mode, const struct table *with)
   give_up (LOADER);
 }
 
+static void close_inherited_fds (void)
+{
+  DIR *dir = opendir ("/proc/self/fd");
+  if (!dir)
+    return;
+  int dir_fd = dirfd (dir);
+  struct dirent *entry;
+  while ((entry = readdir (dir)) != NULL)
+    {
+      char *end = NULL;
+      long fd = strtol (entry->d_name, &end, 10);
+      if (end == entry->d_name || *end != '\0')
+        continue;
+      if (fd < 3 || fd == dir_fd)
+        continue;
+      close ((int) fd);
+    }
+  closedir (dir);
+}
+
 /* Runs one start to its end, and answers its status and what it wrote. */
 static int run (const char *mode, const struct table *with, char *output, size_t output_size)
 {
@@ -1149,6 +1170,7 @@ int main (int argc, char **argv)
       printf ("usage: check <memlib.so> <folder of the shared libraries> <empty work folder>\n");
       return 2;
     }
+  close_inherited_fds ();
   self = realpath (argv[0], NULL);
   library = realpath (argv[1], NULL);
   parts = realpath (argv[2], NULL);
