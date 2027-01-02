@@ -94,6 +94,11 @@ type cpuInfoPresence struct {
 	hasPhysicalID bool
 }
 
+type armCPUInfo struct {
+	implementer string
+	part        string
+}
+
 // parseCPUInfo walks /proc/cpuinfo blocks. One block per `processor : N`.
 // Returns the per-core slice, the (deduplicated) flags list, and per-CPU
 // presence of core/physical IDs for the SMT fallback.
@@ -103,6 +108,7 @@ func parseCPUInfo(scanner *bufio.Scanner, cpu *CPUInfo) ([]CoreInfo, []string, m
 		flags   []string
 		current *CoreInfo
 		curPres cpuInfoPresence
+		arm     armCPUInfo
 	)
 	pres := make(map[int]cpuInfoPresence)
 	lineNum := 0
@@ -124,7 +130,7 @@ func parseCPUInfo(scanner *bufio.Scanner, cpu *CPUInfo) ([]CoreInfo, []string, m
 			// per-line error reporting via a future audit hook.
 			continue
 		}
-		if err := applyCPUInfoField(cpu, &current, &curPres, &flags, key, val, lineNum); err != nil {
+		if err := applyCPUInfoField(cpu, &arm, &current, &curPres, &flags, key, val, lineNum); err != nil {
 			return nil, nil, nil, err
 		}
 	}
@@ -138,13 +144,16 @@ func parseCPUInfo(scanner *bufio.Scanner, cpu *CPUInfo) ([]CoreInfo, []string, m
 	if len(cores) == 0 {
 		return nil, nil, nil, errors.New("cpuinfo: no processor blocks found")
 	}
+	if cpu.ModelName == "" && arm.implementer != "" {
+		cpu.ModelName = decodeARMModelName(arm.implementer, arm.part)
+	}
 	return cores, flags, pres, nil
 }
 
 // applyCPUInfoField dispatches one parsed key/value to the right place
 // on the accumulator. Extracted from parseCPUInfo so the inner loop
 // doesn't carry a large switch statement.
-func applyCPUInfoField(cpu *CPUInfo, current **CoreInfo, pres *cpuInfoPresence, flags *[]string, key, val string, lineNum int) error {
+func applyCPUInfoField(cpu *CPUInfo, arm *armCPUInfo, current **CoreInfo, pres *cpuInfoPresence, flags *[]string, key, val string, lineNum int) error {
 	switch key {
 	case "processor":
 		if *current != nil {
@@ -181,13 +190,15 @@ func applyCPUInfoField(cpu *CPUInfo, current **CoreInfo, pres *cpuInfoPresence, 
 			cpu.ModelName = val
 		}
 	case "CPU implementer":
-		if cpu.ModelName == "" {
-			cpu.ModelName = "ARM"
+		if arm.implementer == "" {
+			arm.implementer = val
+		}
+		if cpu.Vendor == CPUVendorUnknown {
+			cpu.Vendor = CPUVendorOther
 		}
 	case "CPU part":
-		if cpu.ModelName == "ARM" {
-			var tb textbuf.Buffer
-			cpu.ModelName = tb.Str("ARM (part ").Str(val).Byte(')').String()
+		if arm.part == "" {
+			arm.part = val
 		}
 	case "microcode":
 		if cpu.Microcode == "" {

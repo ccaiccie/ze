@@ -3,6 +3,8 @@
 package host
 
 import (
+	"bufio"
+	"strings"
 	"testing"
 )
 
@@ -211,5 +213,38 @@ func TestDetectCPU_Concurrent(t *testing.T) {
 			t.Error("DetectCPU returned the same *CPUInfo pointer twice — callers must get independent values")
 		}
 		seen[cpu] = struct{}{}
+	}
+}
+
+func TestParseCPUInfo_ARM64(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "implementer_before_part",
+			body: "processor\t: 0\nBogoMIPS\t: 50.00\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x3\nCPU part\t: 0xd0c\nCPU revision\t: 1\n",
+		},
+		{
+			name: "part_before_implementer",
+			body: "processor\t: 0\nCPU part\t: 0xd0c\nCPU implementer\t: 0x41\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cpu := &CPUInfo{Vendor: CPUVendorUnknown, ScalingDriver: ScalingDriverUnknown}
+			cores, _, _, err := parseCPUInfo(bufio.NewScanner(strings.NewReader(tc.body)), cpu)
+			if err != nil {
+				t.Fatalf("parseCPUInfo: %v", err)
+			}
+			if len(cores) != 1 {
+				t.Fatalf("cores = %d, want 1", len(cores))
+			}
+			if cpu.Vendor != CPUVendorOther {
+				t.Errorf("Vendor = %v, want other", cpu.Vendor)
+			}
+			if cpu.ModelName != "ARM Neoverse-N1" {
+				t.Errorf("ModelName = %q, want %q", cpu.ModelName, "ARM Neoverse-N1")
+			}
+		})
 	}
 }
