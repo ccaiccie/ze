@@ -83,13 +83,17 @@ func (m *Model) cmdShowDisplay(format, compareTarget string) (commandResult, err
 // cmdShowDisplayWithSource renders config from the selected source with format and compare options.
 // Source: "" or "edit" = working config, "confirmed" = on-disk original, "saved" = draft file.
 func (m *Model) cmdShowDisplayWithSource(format, compareTarget, source string) (commandResult, error) {
+	return m.cmdShowDisplayWithOptions(format, compareTarget, source, false)
+}
+
+func (m *Model) cmdShowDisplayWithOptions(format, compareTarget, source string, includeComments bool) (commandResult, error) {
 	// Compare is ONE path for every source, and it runs before the per-source
 	// rendering below because it needs TREES to prune against, not the pre-rendered
 	// text that rendering produces. A separate compare branch per source is exactly
 	// how `show saved | compare` kept dumping the whole config after the working
 	// config was fixed.
 	if compareTarget != "" {
-		return m.compareView(format, compareTarget, source)
+		return m.compareViewWithOptions(format, compareTarget, source, includeComments)
 	}
 
 	// For alternate sources, render that source directly.
@@ -484,6 +488,10 @@ func (m *Model) showColumns() config.ShowColumns {
 // forceChanges: the markers ARE the output of compare, so they cannot depend on the
 // changes column the way a plain `show` does (setViewportData gates on it).
 func (m *Model) compareView(format, compareTarget, source string) (commandResult, error) {
+	return m.compareViewWithOptions(format, compareTarget, source, false)
+}
+
+func (m *Model) compareViewWithOptions(format, compareTarget, source string, includeComments bool) (commandResult, error) {
 	baseline, msg, err := m.compareBaseline(compareTarget)
 	if err != nil {
 		return commandResult{}, err
@@ -513,10 +521,10 @@ func (m *Model) compareView(format, compareTarget, source string) (commandResult
 	// is lost here; visibility is not. The saved draft never gets here unread: it
 	// was refused above.
 	if displayed == nil {
-		return m.compareViewUnpruned(format, compareTarget, source, columns)
+		return m.compareViewUnprunedWithOptions(format, compareTarget, source, columns, includeComments)
 	}
 	if baseline.tree == nil {
-		return m.compareViewUnpruned(format, compareTarget, source, columns)
+		return m.compareViewUnprunedWithOptions(format, compareTarget, source, columns, includeComments)
 	}
 
 	// Both trees are still unmasked here, so this is the last point that can see
@@ -524,12 +532,13 @@ func (m *Model) compareView(format, compareTarget, source string) (commandResult
 	// placeholder, and the text diff then reads the two as equal.
 	secrets := m.editor.changedSecretsBetween(baseline.tree, displayed, m.contextPath)
 
-	content, original := m.comparePrunedViews(displayed, baseline.tree, columns, format)
+	content, original := m.comparePrunedViewsWithOptions(displayed, baseline.tree, columns, format, includeComments)
 	return commandResult{configView: &viewportData{
 		content:         content,
 		originalContent: original,
 		hasOriginal:     true,
 		forceChanges:    true,
+		includeComments: includeComments,
 		secretChanges:   secrets,
 		path:            m.contextPath,
 		// The pruned view is not the validated string, so it cannot position
@@ -541,6 +550,10 @@ func (m *Model) compareView(format, compareTarget, source string) (commandResult
 // compareViewUnpruned is the pre-prune compare rendering, kept for a source or
 // baseline the parser cannot turn into a tree.
 func (m *Model) compareViewUnpruned(format, compareTarget, source string, columns config.ShowColumns) (commandResult, error) {
+	return m.compareViewUnprunedWithOptions(format, compareTarget, source, columns, false)
+}
+
+func (m *Model) compareViewUnprunedWithOptions(format, compareTarget, source string, columns config.ShowColumns, includeComments bool) (commandResult, error) {
 	baseline, msg, err := m.compareBaseline(compareTarget)
 	if err != nil {
 		return commandResult{}, err
@@ -561,6 +574,7 @@ func (m *Model) compareViewUnpruned(format, compareTarget, source string, column
 		originalContent: original,
 		hasOriginal:     true,
 		forceChanges:    true,
+		includeComments: includeComments,
 		path:            m.contextPath,
 	}
 	if (source == "" || source == cmdEdit) && format == fmtTree && !columns.AnyEnabled() {
@@ -698,11 +712,19 @@ func (m *Model) sourceContent(source string, columns config.ShowColumns, format 
 // metadata columns (as renderShowContent does), original does not. Pruning
 // changes WHICH nodes are rendered, not how.
 func (m *Model) comparePrunedViews(displayed, baseline *config.Tree, columns config.ShowColumns, format string) (content, original string) {
-	displayedPruned := displayed.Clone()
-	config.PruneUnchanged(displayedPruned, baseline, m.editor.schema)
+	return m.comparePrunedViewsWithOptions(displayed, baseline, columns, format, false)
+}
 
+func (m *Model) comparePrunedViewsWithOptions(displayed, baseline *config.Tree, columns config.ShowColumns, format string, includeComments bool) (content, original string) {
+	displayedPruned := displayed.Clone()
 	baselinePruned := baseline.Clone()
-	config.PruneUnchanged(baselinePruned, displayed, m.editor.schema)
+	if includeComments {
+		config.PruneUnchangedWithComments(displayedPruned, baseline, m.editor.schema)
+		config.PruneUnchangedWithComments(baselinePruned, displayed, m.editor.schema)
+	} else {
+		config.PruneUnchanged(displayedPruned, baseline, m.editor.schema)
+		config.PruneUnchanged(baselinePruned, displayed, m.editor.schema)
+	}
 
 	return m.renderPrunedContent(displayedPruned, columns, format),
 		m.renderTreeAtPath(baselinePruned, m.contextPath, format, config.FormFile)

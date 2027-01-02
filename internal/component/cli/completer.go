@@ -675,6 +675,10 @@ func completePipeFilter(available []Completion, tokens []string, endsWithSpace b
 		return filterCompletions(available, prefix)
 	}
 
+	if tokens[0] == cmdCompare {
+		return completeComparePipeFilter(tokens[1:], endsWithSpace)
+	}
+
 	// After a filter name, suggest arguments.
 	filter := tokens[len(tokens)-1]
 	if !endsWithSpace {
@@ -695,16 +699,6 @@ func completePipeFilter(available []Completion, tokens []string, endsWithSpace b
 			{Text: fmtTree, ShortHelp: "Hierarchical tree format", Type: completionKeyword},
 			{Text: fmtConfig, ShortHelp: "Flat set-command format", Type: completionKeyword},
 		}, prefix)
-	case cmdCompare:
-		prefix := ""
-		if !endsWithSpace && len(tokens) >= 2 {
-			prefix = tokens[len(tokens)-1]
-		}
-		return filterCompletions([]Completion{
-			{Text: "committed", ShortHelp: "Compare with committed config", Type: completionKeyword},
-			{Text: "saved", ShortHelp: "Compare with saved draft", Type: completionKeyword},
-			{Text: "rollback", ShortHelp: "Compare with rollback N", Type: completionKeyword},
-		}, prefix)
 	case cmdChanges:
 		prefix := ""
 		if !endsWithSpace && len(tokens) >= 2 {
@@ -715,6 +709,38 @@ func completePipeFilter(available []Completion, tokens []string, endsWithSpace b
 		}, prefix)
 	}
 
+	return nil
+}
+
+func completeComparePipeFilter(args []string, endsWithSpace bool) []Completion {
+	commentsOption := Completion{Text: cmdComments, ShortHelp: "Include comment differences", Type: completionKeyword}
+	completeCount := len(args)
+	prefix := ""
+	if !endsWithSpace && completeCount > 0 {
+		completeCount--
+		prefix = args[completeCount]
+	}
+	switch completeCount {
+	case 0:
+		return filterCompletions([]Completion{
+			{Text: "committed", ShortHelp: "Compare with committed config", Type: completionKeyword},
+			{Text: "saved", ShortHelp: "Compare with saved draft", Type: completionKeyword},
+			{Text: "rollback", ShortHelp: "Compare with rollback N", Type: completionKeyword},
+			commentsOption,
+		}, prefix)
+	case 1:
+		if args[0] == cmdRollback {
+			return nil
+		}
+		if args[0] == cmdComments {
+			return nil
+		}
+		return filterCompletions([]Completion{commentsOption}, prefix)
+	case 2:
+		if args[0] == cmdRollback && args[1] != cmdComments {
+			return filterCompletions([]Completion{commentsOption}, prefix)
+		}
+	}
 	return nil
 }
 

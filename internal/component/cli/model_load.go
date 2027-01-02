@@ -467,7 +467,7 @@ func (m *Model) cmdShowPipe(args []string, filters []PipeFilter) (commandResult,
 		}
 	}
 
-	result, err := m.cmdShowDisplayWithSource(opts.Format, opts.CompareTarget, source)
+	result, err := m.cmdShowDisplayWithOptions(opts.Format, opts.CompareTarget, source, opts.CompareComments)
 	if err != nil {
 		return result, err
 	}
@@ -648,6 +648,13 @@ func ParsePipeFilters(words CommandWords) []PipeFilter {
 				filter.Arg = tb.Str(filter.Arg).Byte(' ').Str(tokens[i]).String()
 				i++
 			}
+			// Optional trailing `comments` modifier after a compare target.
+			hasTrailingComments := filter.Type == cmdCompare && filter.Arg != cmdComments && i < len(tokens) && !words.isPipe(i) && tokens[i] == cmdComments
+			if hasTrailingComments {
+				var tb textbuf.Buffer
+				filter.Arg = tb.Str(filter.Arg).Byte(' ').Str(tokens[i]).String()
+				i++
+			}
 		}
 
 		filters = append(filters, filter)
@@ -658,18 +665,19 @@ func ParsePipeFilters(words CommandWords) []PipeFilter {
 
 // ShowPipeOpts holds the classified result of show-specific pipe filters.
 type ShowPipeOpts struct {
-	Format         string       // "tree" (default) or "config"
-	FormatExplicit bool         // A format pipe explicitly selected the tree/set representation.
-	CompareTarget  string       // "", "confirmed", "saved", "rollback N"
-	CompareDefault bool         // The compare pipe had no explicit target.
-	TreeFilter     string       // "", "active", "inactive"
-	Blame          bool         // show | blame
-	Changes        bool         // show | changes
-	ChangesAll     bool         // show | changes all
-	Errors         bool         // show | errors
-	History        bool         // show | history
-	Implied        bool         // show | implied
-	TextFilters    []PipeFilter // remaining text filters (match, head, tail)
+	Format          string       // "tree" (default) or "config"
+	FormatExplicit  bool         // A format pipe explicitly selected the tree/set representation.
+	CompareTarget   string       // "", "confirmed", "saved", "rollback N"
+	CompareComments bool         // Include comment differences (`show | compare ... comments`).
+	CompareDefault  bool         // The compare pipe had no explicit target.
+	TreeFilter      string       // "", "active", "inactive"
+	Blame           bool         // show | blame
+	Changes         bool         // show | changes
+	ChangesAll      bool         // show | changes all
+	Errors          bool         // show | errors
+	History         bool         // show | history
+	Implied         bool         // show | implied
+	TextFilters     []PipeFilter // remaining text filters (match, head, tail)
 }
 
 // ClassifyShowPipes separates show-specific pipes (format, compare, active/inactive, implied)
@@ -687,8 +695,16 @@ func ClassifyShowPipes(filters []PipeFilter) (ShowPipeOpts, error) {
 			opts.Format = f.Arg
 			opts.FormatExplicit = true
 		case cmdCompare:
-			opts.CompareTarget = f.Arg
-			opts.CompareDefault = f.Arg == ""
+			arg := f.Arg
+			if arg == cmdComments {
+				opts.CompareComments = true
+				arg = ""
+			} else if strings.HasSuffix(arg, " "+cmdComments) {
+				opts.CompareComments = true
+				arg = strings.TrimSuffix(arg, " "+cmdComments)
+			}
+			opts.CompareTarget = arg
+			opts.CompareDefault = !opts.CompareComments && arg == ""
 			if opts.CompareTarget == "" {
 				opts.CompareTarget = srcConfirmed
 			}

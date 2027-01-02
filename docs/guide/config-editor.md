@@ -171,6 +171,7 @@ candidate intact. See [Web interface](web-interface.md#collections-and-configura
 | `show \| blame` | Annotate with authorship |
 | `show \| changes [all]` | Pending changes (session or all) |
 | `show \| compare` | Diff against committed config; shows only the parts that differ |
+| `show \| compare [<target>] comments` | Diff against a baseline while including comment changes |
 | `show \| errors` | Validation issues |
 | `show \| history` | List rollback revisions |
 | `commit now` | Save changes and notify daemon |
@@ -955,8 +956,12 @@ which checks the configuration store.
 
 An explicit comparison target, an alternate `show` source or an explicit
 `format tree` or `format config` pipe selects the tree comparison described
-below. Without an active session, comparison also uses that tree view.
+below. Without an active session, comparison also uses that tree view. Adding
+`comments` (`show | compare comments` or `show | compare <target> comments`)
+includes comment additions, edits, and removals in the pruned diff instead of
+treating comments as unchanged metadata.
 <!-- source: internal/component/cli/model_load.go -- cmdShowPipe, ClassifyShowPipes -->
+<!-- source: internal/component/config/prune.go -- PruneUnchangedWithComments -->
 
 `show` follows the working configuration's recorded list-entry order.
 `show saved` and `show | compare saved` report `(no saved draft)` when nobody saved one.
@@ -1954,6 +1959,17 @@ stored revisions after the automatic rollback, before testing acceptance.
 
 
 <!-- terminal-demo: commit-confirmed -->
+
+> **Device web editors (`/fleet/edit/<device>/`):** A mounted per-device editor
+> writes that device's stored configuration on the hub rather than reloading the
+> hub daemon, so there is no commit with automatic rollback (`commit confirmed`,
+> `commit accept`, and `commit abort` are neither offered nor accepted on a
+> device mount). To revert an applied change on a managed device, use **Roll
+> back to this version** on the device's **Config** tab, which stages the
+> retained 16-hex version on the server for diff review and commit.
+<!-- source: internal/component/web/editor_mount_file.go -- NewFileEditorMount -->
+<!-- source: internal/component/web/fleetui/target/target_start.go -- RollbackToVersion -->
+<!-- source: internal/component/web/fleetui/handler_config.go -- configHistoryFragment -->
 
 ## Commit Monitored
 

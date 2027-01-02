@@ -117,6 +117,11 @@ type viewportData struct {
 	// compare, whose texts are full blocks already.
 	fullBlocks *changeTexts
 
+	// includeComments asks setViewportData to keep comment lines visible and
+	// diff them via the line-based gutter instead of stripping comments through
+	// the tree diff.
+	includeComments bool
+
 	// noValidationHighlight suppresses validation error/warning styling for views
 	// whose lines do not correspond to the validated content.
 	//
@@ -350,6 +355,7 @@ const (
 	cmdOption     = "option"
 	cmdDelete     = command.VerbDelete
 	cmdCompare    = "compare"
+	cmdComments   = "comments"
 	cmdEdit       = "edit"
 	cmdCommit     = command.VerbCommit
 	cmdDiscard    = "discard"

@@ -154,7 +154,7 @@ func (m *Model) setViewportData(data viewportData) {
 		treeDiffed := false
 		// The view's own path decides, not the model's position: a root view
 		// drawn inside a context (`top show`) is still a root view.
-		if m.editor != nil && m.editor.schema != nil && len(data.path) == 0 {
+		if !data.includeComments && m.editor != nil && m.editor.schema != nil && len(data.path) == 0 {
 			if diffs, err := computeTreeAnnotatedDiff(data.originalContent, data.content, m.editor.schema); err == nil {
 				treeDiffed = true
 				if len(diffs) > 0 {
