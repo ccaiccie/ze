@@ -746,6 +746,9 @@ func parseIfaceConfigWithOptions(data string, groups policygroup.Lookup, resolve
 	if err := cfg.refuseDuplicateInterfaceNames(); err != nil {
 		return nil, err
 	}
+	if err := verifyBridges(cfg); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 
