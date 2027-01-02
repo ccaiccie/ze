@@ -614,7 +614,7 @@ func openFibVPPWriterWithMarks(connector *vppcomp.Connector, table uint32, store
 	lost := connectionLostSince(connector, generation)
 	streamOpener := func(ctx context.Context) (api.Stream, error) {
 		return connector.NewStreamForGeneration(ctx, generation,
-			core.WithReplySize(1024), core.WithReplyTimeout(vppReplyTimeout()))
+			core.WithReplySize(vppcomp.RouteGetReplyBufferSize), core.WithReplyTimeout(vppReplyTimeout()))
 	}
 	f, err := openFibVPPWriterOnWithStream(newWriterChannel(ch, lost), streamOpener, table, store, locators, connector.BeginLongRead, marks)
 	if err != nil {

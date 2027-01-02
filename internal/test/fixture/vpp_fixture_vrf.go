@@ -23,7 +23,7 @@ const (
 	vppMsgPipeCreate     = "pipe_create"
 	vppMsgPipeDelete     = "pipe_delete"
 	vppMsgPipeDump       = "pipe_dump"
-	vppMsgIPRouteV2Dump  = "ip_route_v2_dump"
+	vppMsgIPRouteV2Get   = "ip_route_v2_get"
 	vppFieldTableID      = "table_id"
 	vppFieldVRFID        = "vrf_id"
 	vppFieldIsIP6        = "is_ip6"
@@ -472,8 +472,8 @@ network {
 		nil); err != nil {
 		return err
 	}
-	if _, err := vppWaitEntryAfter(ctx, log, routeDumpOffset, 10, 60, "ip_route_v2_dump table_id=1001", func(e plugin16VPPEntry) bool {
-		if e.Message != vppMsgIPRouteV2Dump {
+	if _, err := vppWaitEntryAfter(ctx, log, routeDumpOffset, 10, 60, "ip_route_v2_get table_id=1001", func(e plugin16VPPEntry) bool {
+		if e.Message != vppMsgIPRouteV2Get {
 			return false
 		}
 		tid, ok := vppNumberField(e, vppFieldTableID)
@@ -487,7 +487,7 @@ network {
 	if err := assertNoUnhandledVPPStub(log); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "OK: VPP VRF table creation, ordered binding before addressing, show network instance CLI queries, and ip_route_v2_dump verified with zero unhandled")
+	fmt.Fprintln(os.Stderr, "OK: VPP VRF table creation, ordered binding before addressing, show network instance CLI queries, and ip_route_v2_get verified with zero unhandled")
 	return nil
 }
 

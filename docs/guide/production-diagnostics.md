@@ -1419,14 +1419,15 @@ interval at once, with no restart. The first check runs one full interval after
 Ze starts or after the interval changes, so a router that is still installing its
 routes is not reported.
 
-**On a router that forwards with VPP:** on Ze's patched VPP (`0114-fib-mp-safe-route-dumps`),
-`fib-vpp` drift checks and `show doctor` (`fib-vpp-linux-routes`) run their FIB dumps MP-safe without
-taking the worker barrier, so dedicated worker threads keep forwarding traffic uninterrupted. Two
-caveats remain: on a multi-worker VPP, a full 1,000,000-route dump still keeps the control-plane main
-thread busy for ~4.5 seconds (delaying concurrent route installs or VRF teardown commits during the
-dump); and on a single-threaded VPP (`workers 0`), the main thread also forwards packets. Set
-`drift-interval 0` on a single-threaded VPP with a full table to turn off periodic sweeps, and check on
-demand with `show system drift | limit subsystem fib-vpp`.
+**On a router that forwards with VPP:** on Ze's patched VPP (`0114-fib-mp-safe-route-dumps` and
+`0115-fib-chunked-route-get`), `fib-vpp` drift checks and `show doctor` (`fib-vpp-linux-routes`)
+read routes MP-safe without taking the worker barrier, using chunked `ip_route_v2_get`
+(~1 ms / 512-route slices) so main thread 0 yields between chunks. Dedicated worker threads and
+single-threaded VPP (`workers 0`) keep forwarding packets uninterrupted, and concurrent route updates
+or VRF commits interleave between chunks instead of waiting for the full dump. You can still set
+`drift-interval 0` to turn off periodic sweeps and run `show system drift | limit subsystem fib-vpp`
+on demand; when Ze talks to an unpatched VPP without `ip_route_v2_get`, it falls back to
+`ip_route_v2_dump`.
 <!-- source: internal/plugins/fib/vpp/drift.go -- checkDriftWhile, compareWithVPP -->
 <!-- source: internal/component/plugin/server/drift.go -- collectPluginDriftWithin, manualDriftReport -->
 <!-- source: internal/component/cmd/show/diagnostics.go -- diagnosticsDoctor -->

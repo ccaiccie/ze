@@ -2,6 +2,7 @@
 package fibvpp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 	"go.fd.io/govpp/binapi/ip"
 	"go.fd.io/govpp/binapi/mpls"
 
+	zeip "github.com/ze-software/ze/internal/component/vpp/binapi/ip"
 	"github.com/ze-software/ze/internal/core/mplsfib"
 )
 
@@ -224,5 +226,54 @@ func TestVPPForwardingReaderIsRegistered(t *testing.T) {
 	}
 	if reflect.ValueOf(reader).Pointer() != reflect.ValueOf(readMPLSForwarding).Pointer() {
 		t.Fatal("the vpp data plane's reader is not readMPLSForwarding")
+	}
+}
+
+// VALIDATES: readVPPForwardingFrom uses chunked ip_route_v2_get when openStream
+// is present, extracts labeled push rows, and stops paging early at limit.
+func TestVPPForwardingChunkedPushReadAndLimit(t *testing.T) {
+	ch := &forwardingChannel{
+		labelRoutes: []mpls.MplsRoute{
+			{MrLabel: 100, MrEos: 1, MrPaths: []fib_types.FibPath{vppPath("10.0.0.2", noInterface, 101)}},
+		},
+	}
+	pushRoute := zeRouteDetail(0, "198.51.100.0/24")
+	pushRoute.Route.Paths = []fib_types.FibPath{vppPath("10.0.0.3", noInterface, 16001)}
+	unlabeled := zeRouteDetail(0, "192.0.2.0/24")
+	pushRoute2 := zeRouteDetail(1001, "203.0.113.0/24")
+	pushRoute2.Route.Paths = []fib_types.FibPath{vppPath("10.0.0.4", noInterface, 24001)}
+
+	stream := &fakeRouteGetStream{
+		chunks: []fakeRouteGetChunk{
+			{
+				wantCursor: 0,
+				details:    []zeip.IPRouteV2Details{unlabeled, pushRoute},
+				reply:      zeip.IPRouteV2GetReply{Retval: int32(api.EAGAIN), Cursor: 10},
+			},
+			{
+				wantCursor: 10,
+				details:    []zeip.IPRouteV2Details{pushRoute2},
+				reply:      zeip.IPRouteV2GetReply{Retval: 0, Cursor: ^uint32(0)},
+			},
+		},
+	}
+
+	got, err := readVPPForwardingFrom(t.Context(), ch, func(context.Context) (api.Stream, error) {
+		return stream, nil
+	}, 2)
+	if err != nil {
+		t.Fatalf("readVPPForwardingFrom: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("got len = %d, want 2 (%+v)", len(got), got)
+	}
+	if got[0].InLabel != 100 || got[1].FEC != "198.51.100.0/24" || got[1].Operation != "push" {
+		t.Fatalf("unexpected rows: %+v", got)
+	}
+	if len(stream.sent) != 1 {
+		t.Fatalf("sent %d ip_route_v2_get chunks, want 1 (early stop after limit=2)", len(stream.sent))
+	}
+	if !stream.closed {
+		t.Fatal("stream was not closed")
 	}
 }

@@ -42,7 +42,7 @@ import (
 	"go.fd.io/govpp/binapi/ip"
 	"go.fd.io/govpp/binapi/ip_types"
 
-	zeip "github.com/ze-software/ze/internal/component/vpp/binapi/ip"
+	vppcomp "github.com/ze-software/ze/internal/component/vpp"
 )
 
 // fibSourceName is the VPP FIB source fib-vpp installs its IP routes under.
@@ -520,152 +520,29 @@ func dumpSourceRoutesFrom(
 	id uint8,
 	each func(key ipRouteKey, route *ip.IPRouteV2),
 ) error {
-	if openStream != nil {
-		compatErr := ch.CheckCompatiblity(&zeip.IPRouteV2Get{}, &zeip.IPRouteV2GetReply{}, &zeip.IPRouteV2Details{})
-		if compatErr == nil {
-			return dumpSourceRoutesChunked(ctx, openStream, lost, id, each)
-		}
-	}
-	return dumpSourceRoutes(ch, id, each)
-}
-
-// dumpSourceRoutesChunked scans all IPv4 and IPv6 FIB tables in one cursor-
-// paginated pass over ip_route_v2_get, yielding main thread 0 between chunks.
-func dumpSourceRoutesChunked(
-	ctx context.Context,
-	openStream func(context.Context) (api.Stream, error),
-	lost func() bool,
-	id uint8,
-	each func(key ipRouteKey, route *ip.IPRouteV2),
-) (retErr error) {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	var lostErrFn func() error
 	if lost != nil {
-		if lost() {
-			return errConnectionLost
-		}
-	}
-	stream, err := openStream(ctx)
-	if err != nil {
-		return fmt.Errorf("ip_route_v2_get stream: %w", err)
-	}
-	defer func() { retErr = errors.Join(retErr, stream.Close()) }()
-
-	var cursor uint32
-	hasPrev := false
-	for more := true; more; {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if lost != nil {
+		lostErrFn = func() error {
 			if lost() {
 				return errConnectionLost
 			}
+			return nil
 		}
-		req := &zeip.IPRouteV2Get{
-			Cursor:    cursor,
-			Src:       id,
-			AllTables: true,
-		}
-		if err := stream.SendMsg(req); err != nil {
-			return fmt.Errorf("ip_route_v2_get cursor %d send: %w", cursor, err)
-		}
-		var nextCursor uint32
-		nextCursor, more, err = readRouteGetChunk(stream, cursor, each)
+	}
+	return vppcomp.WalkIPRoutesV2(ctx, ch, vppcomp.RouteGetOptions{
+		Src:         id,
+		AllTables:   true,
+		OpenStream:  openStream,
+		Lost:        lostErrFn,
+		OnRecvError: countReplyTimeout,
+	}, func(route *ip.IPRouteV2) (bool, error) {
+		prefix, err := fromVPPPrefix(route.Prefix)
 		if err != nil {
-			return err
+			return false, fmt.Errorf("vpp route %d: %w", route.TableID, err)
 		}
-		if more {
-			if nextCursor == ^uint32(0) {
-				more = false
-				continue
-			}
-			if nextCursor == 0 {
-				return fmt.Errorf("ip_route_v2_get: VPP returned non-advancing cursor %d", nextCursor)
-			}
-			if hasPrev {
-				if nextCursor <= cursor {
-					return fmt.Errorf("ip_route_v2_get: cursor did not advance (prev=%d next=%d)", cursor, nextCursor)
-				}
-			}
-			cursor = nextCursor
-			hasPrev = true
-		}
-	}
-	return nil
-}
-
-func readRouteGetChunk(
-	stream api.Stream,
-	cursor uint32,
-	each func(key ipRouteKey, route *ip.IPRouteV2),
-) (nextCursor uint32, more bool, err error) {
-	for {
-		msg, err := stream.RecvMsg()
-		if err != nil {
-			countReplyTimeout(err)
-			return 0, false, fmt.Errorf("ip_route_v2_get cursor %d: %w", cursor, err)
-		}
-		switch m := msg.(type) {
-		case *zeip.IPRouteV2Details:
-			prefix, err := fromVPPPrefix(m.Route.Prefix)
-			if err != nil {
-				return 0, false, fmt.Errorf("ip_route_v2_get cursor %d: %w", cursor, err)
-			}
-			converted := ip.IPRouteV2{
-				TableID:    m.Route.TableID,
-				StatsIndex: m.Route.StatsIndex,
-				Prefix:     m.Route.Prefix,
-				NPaths:     m.Route.NPaths,
-				Src:        m.Route.Src,
-				Paths:      m.Route.Paths,
-			}
-			each(ipRouteKey{table: converted.TableID, prefix: prefix}, &converted)
-		case *zeip.IPRouteV2GetReply:
-			if m.Retval == 0 {
-				return 0, false, nil
-			}
-			apiErr := api.RetvalToVPPApiError(m.Retval)
-			if errors.Is(apiErr, api.EAGAIN) {
-				return m.Cursor, true, nil
-			}
-			return 0, false, fmt.Errorf("ip_route_v2_get cursor %d: %w", cursor, apiErr)
-		default:
-			return 0, false, fmt.Errorf("ip_route_v2_get cursor %d: unexpected reply %T", cursor, msg)
-		}
-	}
-}
-
-// dumpSourceRoutes calls each with every route of the source id, or of all of them
-// for everySource, in every IPv4 and IPv6 table VPP holds. VPP leaves out a prefix
-// that another source forwards, even when id has a route for it too. For one source
-// VPP sends the routes of that source only, so a large FIB costs Ze nothing. VPP
-// itself still walks each table once.
-func dumpSourceRoutes(ch api.Channel, id uint8, each func(key ipRouteKey, route *ip.IPRouteV2)) error {
-	tables, err := listIPTables(ch)
-	if err != nil {
-		return err
-	}
-	for _, table := range tables {
-		dump := ch.SendMultiRequest(&ip.IPRouteV2Dump{Src: id, Table: table})
-		for {
-			details := &ip.IPRouteV2Details{}
-			last, err := dump.ReceiveReply(details)
-			if err != nil {
-				return fmt.Errorf("ip_route_v2_dump table %d: %w", table.TableID, err)
-			}
-			if last {
-				break
-			}
-			prefix, err := fromVPPPrefix(details.Route.Prefix)
-			if err != nil {
-				return fmt.Errorf("ip_route_v2_dump table %d: %w", table.TableID, err)
-			}
-			each(ipRouteKey{table: details.Route.TableID, prefix: prefix}, &details.Route)
-		}
-	}
-	return nil
+		each(ipRouteKey{table: route.TableID, prefix: prefix}, route)
+		return true, nil
+	})
 }
 
 // listIPTables lists VPP's IP tables, both families.

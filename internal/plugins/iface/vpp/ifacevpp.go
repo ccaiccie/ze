@@ -4,7 +4,7 @@
 // Detail: apply_view.go -- the view of one step of a commit
 // Detail: query.go -- ListInterfaces, GetInterface, Get/SetMACAddress
 // Detail: monitor.go -- interface event delivery via WantInterfaceEvents
-// Detail: fib.go -- ListKernelRoutes via ip_route_v2_dump
+// Detail: fib.go -- ListKernelRoutes via ip_route_v2_get (fallback ip_route_v2_dump)
 // Detail: neighbor.go -- ListNeighbors via ip_neighbor_dump
 // Detail: mtu.go -- SetMTU through the hardware link and protocol MTUs
 // Detail: delete.go -- DeleteInterface and the per-index state it releases
@@ -36,6 +36,7 @@ import (
 	interfaces "go.fd.io/govpp/binapi/interface"
 	"go.fd.io/govpp/binapi/interface_types"
 	"go.fd.io/govpp/binapi/ip_types"
+	"go.fd.io/govpp/core"
 
 	"github.com/ze-software/ze/internal/component/iface"
 	vppcomp "github.com/ze-software/ze/internal/component/vpp"
@@ -238,6 +239,8 @@ type backendState struct {
 	// backend construction.
 	machineIDFn func() string
 	machineID   string
+
+	openRouteStream func(context.Context) (api.Stream, error)
 }
 
 // deleter deletes one interface through the handle and verified sw_if_index
@@ -288,6 +291,10 @@ var getActiveStatsProvider = vppcomp.GetActiveStatsProvider
 type vppConnector interface {
 	IsConnected() bool
 	NewChannel() (api.Channel, error)
+}
+
+type vppStreamConnector interface {
+	NewStream(ctx context.Context, options ...api.StreamOption) (api.Stream, error)
 }
 
 // openLiveVPPBackend is the factory registered with iface.RegisterBackend. It
@@ -408,6 +415,11 @@ func (b *vppBackendImpl) acquireChannel() error {
 		set.generation = connection
 		b.ch = set
 		b.firstGeneration = first
+		if streamConn, ok := connector.(vppStreamConnector); ok {
+			b.openRouteStream = func(streamCtx context.Context) (api.Stream, error) {
+				return streamConn.NewStream(streamCtx, core.WithReplySize(vppcomp.RouteGetReplyBufferSize))
+			}
+		}
 		b.chReady = true
 		b.chMu.Unlock()
 	}

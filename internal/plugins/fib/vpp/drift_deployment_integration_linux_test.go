@@ -1268,7 +1268,7 @@ func (l *vppDriftLab) assertJudged(t *testing.T, at driftPosition, answers map[d
 func (l *vppDriftLab) answers(t *testing.T) map[driftPosition]vppDriftAnswer {
 	t.Helper()
 	answers := make(map[driftPosition]vppDriftAnswer)
-	require.NoError(t, dumpSourceRoutes(l.ch, l.f.routes.id, func(key ipRouteKey, route *ip.IPRouteV2) {
+	require.NoError(t, dumpSourceRoutesFrom(t.Context(), l.ch, nil, nil, l.f.routes.id, func(key ipRouteKey, route *ip.IPRouteV2) {
 		answers[driftPosition{number: key.table, prefix: key.prefix}] = vppDriftAnswer{source: route.Src, paths: route.Paths}
 	}))
 	require.NoError(t, dumpLabelTable(l.ch, func(position labelPosition, route *mpls.MplsRoute) {

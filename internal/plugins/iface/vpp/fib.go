@@ -1,4 +1,4 @@
-// Design: docs/features/interfaces.md -- VPP FIB readback via ip_route_v2_dump
+// Design: docs/features/interfaces.md -- VPP FIB readback via ip_route_v2_get (fallback ip_route_v2_dump)
 // Overview: ifacevpp.go -- ListKernelRoutes declaration lives on the backend
 // Related: query.go -- sibling VPP dump (SwInterfaceDump)
 // Detail: fib_instance.go -- the refusal of a named network instance
@@ -6,6 +6,7 @@
 package ifacevpp
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"go.fd.io/govpp/binapi/ip_types"
 
 	"github.com/ze-software/ze/internal/component/iface"
+	vppcomp "github.com/ze-software/ze/internal/component/vpp"
 	"github.com/ze-software/ze/internal/core/networkinstance"
 	"github.com/ze-software/ze/internal/core/rtproto"
 )
@@ -61,7 +63,8 @@ var vppFibSrcNames = map[uint8]string{
 	21: "uri",
 }
 
-// ListKernelRoutes returns routes from the VPP FIB via ip_route_v2_dump.
+// ListKernelRoutes returns routes from the VPP FIB via ip_route_v2_get
+// (falling back to ip_route_v2_dump on VPP builds without it).
 // Both IPv4 and IPv6 tables are dumped because iface.KernelRoute exposes a
 // family field and operators expect a single call to surface every entry.
 // filterPrefix, when non-empty, restricts the output to the exact CIDR
@@ -92,49 +95,39 @@ func (b *vppBackendImpl) ListKernelRoutes(instance networkinstance.Ref, filterPr
 	}
 	result := make([]iface.KernelRoute, 0, capHint)
 
-	// Dump IPv4 then IPv6 for the mapped VPP table ID.
+	// Read IPv4 then IPv6 for the mapped VPP table ID.
 	for _, isIP6 := range []bool{false, true} {
-		if limit > 0 && len(result) >= limit {
-			break
+		if limit > 0 {
+			if len(result) >= limit {
+				break
+			}
 		}
-		req := &ip.IPRouteV2Dump{Table: ip.IPTable{TableID: tableID, IsIP6: isIP6}}
-		ctx := b.ch.SendMultiRequest(req)
-		for {
-			if limit > 0 && len(result) >= limit {
-				// Drain remaining replies so the channel's state machine
-				// does not see an abandoned multi-request. GoVPP requires
-				// ReceiveReply to be called until lastReplyReceived=true.
-				for {
-					var drain ip.IPRouteV2Details
-					last, drainErr := ctx.ReceiveReply(&drain)
-					if drainErr != nil || last {
-						break
+		walkErr := b.walkIPRoutesV2(context.Background(), vppcomp.RouteGetOptions{
+			Table: ip.IPTable{TableID: tableID, IsIP6: isIP6},
+		}, func(route *ip.IPRouteV2) (bool, error) {
+			entry, ok := routeV2ToKernelRoute(route, b.names.lookupName)
+			if ok {
+				keep := true
+				if filterPrefix != "" {
+					if wantDefault {
+						keep = entry.Destination == "0.0.0.0/0" || entry.Destination == "::/0"
+					} else {
+						keep = entry.Destination == filterPrefix
 					}
 				}
-				break
-			}
-			details := &ip.IPRouteV2Details{}
-			last, err := ctx.ReceiveReply(details)
-			if err != nil {
-				return nil, fmt.Errorf("ifacevpp: IPRouteV2Dump(ip6=%v): %w", isIP6, err)
-			}
-			if last {
-				break
-			}
-			entry, ok := routeV2ToKernelRoute(&details.Route, b.names.lookupName)
-			if !ok {
-				continue
-			}
-			if filterPrefix != "" {
-				if wantDefault {
-					if entry.Destination != "0.0.0.0/0" && entry.Destination != "::/0" {
-						continue
+				if keep {
+					result = append(result, entry)
+					if limit > 0 {
+						if len(result) >= limit {
+							return false, nil
+						}
 					}
-				} else if entry.Destination != filterPrefix {
-					continue
 				}
 			}
-			result = append(result, entry)
+			return true, nil
+		})
+		if walkErr != nil {
+			return nil, fmt.Errorf("read routes(table=%d, ip6=%v): %w", tableID, isIP6, walkErr)
 		}
 	}
 	return result, nil

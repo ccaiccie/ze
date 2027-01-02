@@ -23,9 +23,11 @@
 package fibvpp
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"slices"
+	"time"
 
 	"go.fd.io/govpp/api"
 	"go.fd.io/govpp/binapi/fib_types"
@@ -34,6 +36,7 @@ import (
 	"go.fd.io/govpp/binapi/ip"
 	"go.fd.io/govpp/binapi/ip_types"
 	"go.fd.io/govpp/binapi/mpls"
+	"go.fd.io/govpp/core"
 
 	vppcomp "github.com/ze-software/ze/internal/component/vpp"
 	"github.com/ze-software/ze/internal/core/iprule"
@@ -43,6 +46,8 @@ import (
 
 // forwardingFix is the command that shows why VPP does not answer.
 const forwardingFix = "run 'ze doctor' to see why VPP is not answering, then retry 'ze show mpls forwarding'"
+
+const mplsForwardingReadTimeout = 30 * time.Second
 
 // readMPLSForwarding is the "vpp" data plane's forwarding reader. It opens a
 // channel on the vpp component's connection and refuses when there is none:
@@ -61,7 +66,12 @@ func readMPLSForwarding(limit int) ([]mplsfib.ForwardingEntry, error) {
 			"VPP did not accept an API channel, so the labels it holds are unknown", forwardingFix)
 	}
 	defer ch.Close()
-	return readVPPForwarding(ch, limit)
+	ctx, cancel := context.WithTimeout(context.Background(), mplsForwardingReadTimeout)
+	defer cancel()
+	openStream := func(streamCtx context.Context) (api.Stream, error) {
+		return connector.NewStream(streamCtx, core.WithReplySize(vppcomp.RouteGetReplyBufferSize))
+	}
+	return readVPPForwardingFrom(ctx, ch, openStream, limit)
 }
 
 // vppForwardingRow is one row before its egress interface is named.
@@ -74,17 +84,28 @@ type vppForwardingRow struct {
 // table through ch, at most limit rows (limit <= 0: no cap). Each dump is
 // read to its end even past the cap, so the channel carries no stale reply.
 func readVPPForwarding(ch api.Channel, limit int) ([]mplsfib.ForwardingEntry, error) {
+	return readVPPForwardingFrom(context.Background(), ch, nil, limit)
+}
+
+func readVPPForwardingFrom(
+	ctx context.Context,
+	ch api.Channel,
+	openStream func(context.Context) (api.Stream, error),
+	limit int,
+) ([]mplsfib.ForwardingEntry, error) {
 	rows, err := dumpLabelForwarding(ch)
 	if err != nil {
 		return nil, err
 	}
-	pushes, err := dumpPushForwarding(ch)
+	pushes, err := dumpPushForwardingFrom(ctx, ch, openStream, limit, len(rows))
 	if err != nil {
 		return nil, err
 	}
 	rows = append(rows, pushes...)
-	if limit > 0 && len(rows) > limit {
-		rows = rows[:limit]
+	if limit > 0 {
+		if len(rows) > limit {
+			rows = rows[:limit]
+		}
 	}
 	names, err := interfaceNames(ch, rows)
 	if err != nil {
@@ -154,6 +175,58 @@ func dumpLabelForwarding(ch api.Channel) ([]vppForwardingRow, error) {
 	rows := make([]vppForwardingRow, 0, len(labels))
 	for _, label := range labels {
 		rows = append(rows, byLabel[label])
+	}
+	return rows, nil
+}
+
+func dumpPushForwardingFrom(
+	ctx context.Context,
+	ch api.Channel,
+	openStream func(context.Context) (api.Stream, error),
+	limit, have int,
+) ([]vppForwardingRow, error) {
+	if openStream == nil {
+		return dumpPushForwarding(ch)
+	}
+	if !vppcomp.SupportsIPRouteV2Get(ch) {
+		return dumpPushForwarding(ch)
+	}
+	pushCap := 0
+	if limit > 0 {
+		pushCap = limit - have
+		if pushCap <= 0 {
+			return nil, nil
+		}
+	}
+	var rows []vppForwardingRow
+	err := vppcomp.WalkIPRoutesV2(ctx, ch, vppcomp.RouteGetOptions{
+		AllTables:  true,
+		OpenStream: openStream,
+	}, func(route *ip.IPRouteV2) (bool, error) {
+		if len(route.Paths) == 0 {
+			return true, nil
+		}
+		if route.Paths[0].NLabels == 0 {
+			return true, nil
+		}
+		prefix, ok := prefixFromVPP(route.Prefix)
+		if ok {
+			tableID := route.TableID
+			row := vppForwardingRow{entry: mplsfib.ForwardingEntry{FEC: prefix.String(), Operation: "push", TableID: &tableID}}
+			row.entry.OutLabels, row.entry.NextHop = pathLabelsAndNextHop(&route.Paths[0])
+			row.swIfIndex = route.Paths[0].SwIfIndex
+			rows = append(rows, row)
+			if pushCap > 0 {
+				if len(rows) >= pushCap {
+					return false, nil
+				}
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, opererr.Wrap(err, "the VPP MPLS forwarding table cannot be read: an IP route dump failed",
+			"VPP refused or dropped ip_route_v2_get, so the label pushes it holds are unknown", forwardingFix)
 	}
 	return rows, nil
 }

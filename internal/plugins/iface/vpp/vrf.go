@@ -5,6 +5,7 @@
 package ifacevpp
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -18,6 +19,7 @@ import (
 	"go.fd.io/govpp/binapi/ip_types"
 
 	"github.com/ze-software/ze/internal/component/iface"
+	vppcomp "github.com/ze-software/ze/internal/component/vpp"
 	"github.com/ze-software/ze/internal/core/iprule"
 	"github.com/ze-software/ze/internal/core/textbuf"
 )
@@ -215,29 +217,21 @@ func (b *vppBackendImpl) zeFIBSourceIDs() (sources []uint8, wgSource uint8, hasW
 func (b *vppBackendImpl) flushInstanceTableRoutes(table ip.IPTable, sources []uint8, wgSource uint8, hasWG bool) error {
 	for _, srcID := range sources {
 		var prefixes []ip_types.Prefix
-		dump := b.ch.SendMultiRequest(&ip.IPRouteV2Dump{Table: table, Src: srcID})
-		noFib := false
-		// Bounded by VPP: the dump ends with its last-reply marker.
-		for {
-			details := &ip.IPRouteV2Details{}
-			last, err := dump.ReceiveReply(details)
-			if err != nil {
-				if errors.Is(err, api.NO_SUCH_FIB) {
-					noFib = true
-					break
-				}
-				return fmt.Errorf("ifacevpp: IPRouteV2Dump(table=%d, ip6=%v, src=%d): %w",
-					table.TableID, table.IsIP6, srcID, err)
+		err := b.walkIPRoutesV2(context.Background(), vppcomp.RouteGetOptions{
+			Table: table,
+			Src:   srcID,
+		}, func(route *ip.IPRouteV2) (bool, error) {
+			if route.TableID == table.TableID {
+				prefixes = append(prefixes, route.Prefix)
 			}
-			if last {
-				break
+			return true, nil
+		})
+		if err != nil {
+			if errors.Is(err, api.NO_SUCH_FIB) {
+				continue
 			}
-			if details.Route.TableID == table.TableID {
-				prefixes = append(prefixes, details.Route.Prefix)
-			}
-		}
-		if noFib {
-			continue
+			return fmt.Errorf("read routes(table=%d, ip6=%v, src=%d): %w",
+				table.TableID, table.IsIP6, srcID, err)
 		}
 		for _, prefix := range prefixes {
 			req := &ip.IPRouteAddDelV2{

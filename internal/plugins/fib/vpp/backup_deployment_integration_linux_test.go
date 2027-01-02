@@ -223,7 +223,7 @@ func TestVPPFibBackupFailoverDeployment(t *testing.T) {
 	t.Logf("show ip fib table 0 %s:\n%s", dstPrefix, fibShow)
 
 	var dumpedRoute *ip.IPRouteV2
-	require.NoError(t, dumpSourceRoutes(ch, source.id, func(key ipRouteKey, route *ip.IPRouteV2) {
+	require.NoError(t, dumpSourceRoutesFrom(t.Context(), ch, nil, nil, source.id, func(key ipRouteKey, route *ip.IPRouteV2) {
 		if key.table == 0 && key.prefix == dstPrefix {
 			cp := *route
 			dumpedRoute = &cp
@@ -298,7 +298,7 @@ func TestVPPFibBackupFailoverDeployment(t *testing.T) {
 	// Clean teardown.
 	require.NoError(t, backend.delRichRoute(dstPrefix, 0))
 	var stillPresent bool
-	require.NoError(t, dumpSourceRoutes(ch, source.id, func(key ipRouteKey, _ *ip.IPRouteV2) {
+	require.NoError(t, dumpSourceRoutesFrom(t.Context(), ch, nil, nil, source.id, func(key ipRouteKey, _ *ip.IPRouteV2) {
 		if key.table == 0 && key.prefix == dstPrefix {
 			stillPresent = true
 		}

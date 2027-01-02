@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	vppMsgRouteDump    = "ip_route_v2_dump"
+	vppMsgRouteGet     = "ip_route_v2_get"
 	vppMsgNeighborDump = "ip_neighbor_dump"
 	vppFieldPrefix     = "prefix"
 	vppFieldRetval     = "retval"
@@ -353,8 +353,8 @@ func vppRouteDumpStubDriver(ctx context.Context, args []string) error {
 	}) {
 		return fmt.Errorf("show route never reported %s: %s", vppRoutePrefix20, routeOut)
 	}
-	if _, err := vppWaitEntryAfter(ctx, log, 0, 10, 50, vppMsgRouteDump, func(e plugin16VPPEntry) bool {
-		return e.Message == vppMsgRouteDump
+	if _, err := vppWaitEntryAfter(ctx, log, 0, 10, 50, vppMsgRouteGet, func(e plugin16VPPEntry) bool {
+		return e.Message == vppMsgRouteGet
 	}); err != nil {
 		return err
 	}

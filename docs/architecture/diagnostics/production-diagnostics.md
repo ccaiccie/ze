@@ -275,9 +275,13 @@ Stage 1 `drift-subsystems` (`firewall`, `fib-kernel`, `fib-vpp`, `interface`,
 `manual-drift-subsystems` with a forwarding-impact reason so `drift.CheckAll`
 skips them without contacting the plugin, leaving them `unavailable` with the
 explicit `show system drift | limit subsystem <name>` command. On Ze's patched
-VPP (`0114-fib-mp-safe-route-dumps`), `fib-vpp` queries run MP-safe without a
-worker barrier so `fib-vpp` participates normally in automatic and general
-sweeps. The two FIB subsystems cover IP routes and MPLS entries.
+VPP (`0114-fib-mp-safe-route-dumps` and `0115-fib-chunked-route-get`), `fib-vpp`
+and `fib-vpp-linux-routes` read routes MP-safe without a worker barrier via
+chunked `ip_route_v2_get` (~1 ms / 512-route slices yielding main thread 0),
+leaving both multi-worker and single-threaded VPP forwarding and concurrent
+control-plane RPCs uninterrupted. `fib-vpp` falls back to `ip_route_v2_dump`
+when connected to an older VPP without `ip_route_v2_get`. The two FIB subsystems
+cover IP routes and MPLS entries.
 
 `show system drift` (`ze-cmd:show-system-drift`) exposes every non-disruptive
 registered subsystem under one uniform JSON shape (`status`, `subsystems`,
@@ -320,9 +324,13 @@ forwarding ([process-protocol.md](../api/process-protocol.md), "A late callback"
 <!-- source: internal/component/plugin/server/drift.go -- collectPluginDriftWithin, queryPluginDrift, manualDriftReport -->
 <!-- source: internal/plugins/fib/vpp/drift.go -- driftSubsystem, checkDriftWhile, answerDriftCheckWhile -->
 <!-- source: internal/plugins/fib/vpp/register.go -- engineRegistration -->
+<!-- source: internal/plugins/fib/vpp/routesource.go -- dumpSourceRoutesFrom -->
+<!-- source: internal/component/vpp/route_get.go -- WalkIPRoutesV2, SupportsIPRouteV2Get -->
 <!-- source: internal/component/vpp/bundle_pin.go -- PinnedVPPPatchDigest -->
 <!-- source: internal/component/plugin/server/operator_session.go -- refuseOperatorDeclaration -->
 <!-- test: internal/plugins/fib/vpp/drift_deployment_integration_linux_test.go TestVPPDriftDoesNotStopForwarding -->
+<!-- test: internal/plugins/fib/vpp/drift_deployment_integration_linux_test.go TestVPPDriftSingleThreadedDoesNotFreezeForwarding -->
+<!-- test: internal/plugins/fib/vpp/drift_deployment_integration_linux_test.go TestVPPDriftDoesNotStallControlPlane -->
 <!-- source: internal/component/cmd/show/yang/ze-cli-show-cmd.yang -- container drift -->
 <!-- source: internal/component/doctor/local_route.go -- daemonDoctorTimeout -->
 <!-- source: internal/component/support/runtime_collectors.go -- collectDrift -->

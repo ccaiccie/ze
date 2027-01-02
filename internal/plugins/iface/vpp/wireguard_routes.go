@@ -17,6 +17,7 @@ package ifacevpp
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -34,6 +35,7 @@ import (
 	"go.fd.io/govpp/binapi/wireguard"
 
 	"github.com/ze-software/ze/internal/component/iface"
+	vppcomp "github.com/ze-software/ze/internal/component/vpp"
 )
 
 const (
@@ -393,29 +395,20 @@ func (b *vppBackendImpl) ipTables() ([]ip.IPTable, error) {
 
 // dumpWireguardRoutes reads the routes of source in every IP table of VPP.
 func (b *vppBackendImpl) dumpWireguardRoutes(source uint8) (map[wireguardRouteKey]wireguardRoute, error) {
-	tables, err := b.ipTables()
+	held := make(map[wireguardRouteKey]wireguardRoute)
+	err := b.walkIPRoutesV2(context.Background(), vppcomp.RouteGetOptions{
+		Src:       source,
+		AllTables: true,
+	}, func(route *ip.IPRouteV2) (bool, error) {
+		prefix, convErr := fromVPPPrefix(route.Prefix)
+		if convErr != nil {
+			return false, fmt.Errorf("ifacevpp: route table %d: %w", route.TableID, convErr)
+		}
+		held[wireguardRouteKey{table: route.TableID, prefix: prefix}] = fromWireguardPaths(route.Paths)
+		return true, nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	held := make(map[wireguardRouteKey]wireguardRoute)
-	for _, table := range tables {
-		dump := b.ch.SendMultiRequest(&ip.IPRouteV2Dump{Src: source, Table: table})
-		// Bounded by VPP: the dump ends with its last-reply marker.
-		for {
-			details := &ip.IPRouteV2Details{}
-			last, err := dump.ReceiveReply(details)
-			if err != nil {
-				return nil, fmt.Errorf("ifacevpp: IPRouteV2Dump table %d: %w", table.TableID, err)
-			}
-			if last {
-				break
-			}
-			prefix, err := fromVPPPrefix(details.Route.Prefix)
-			if err != nil {
-				return nil, fmt.Errorf("ifacevpp: IPRouteV2Dump table %d: %w", table.TableID, err)
-			}
-			held[wireguardRouteKey{table: table.TableID, prefix: prefix}] = fromWireguardPaths(details.Route.Paths)
-		}
 	}
 	return held, nil
 }
