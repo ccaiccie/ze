@@ -26,11 +26,12 @@ var ErrDuplicateClient = errors.New("duplicate client name")
 type ConfigReader func(name string) ([]byte, error)
 
 // ManagedConfigService handles hub-side config-fetch and config-changed operations
-// for managed clients. It reads client configs via a ConfigReader, computes
-// version and SHA-1 chain hashes, and builds deterministic line diffs against
-// historical base versions when available. Safe for concurrent use.
+// for managed clients. It reads client configs via a ConfigReader or resolver,
+// computes version and SHA-1 chain hashes, and builds deterministic line diffs
+// against historical base versions when available. Safe for concurrent use.
 type ManagedConfigService struct {
-	readConfig ConfigReader
+	readConfig    ConfigReader
+	resolveConfig ResolvedConfigReader
 	// readBaseVersion resolves historical raw config bytes for (name, version)
 	// from the hub's versioned store so HandleConfigFetch can compute line
 	// diffs. nil falls back to full config delivery.
@@ -78,11 +79,44 @@ func (s *ManagedConfigService) HandleConfigFetch(clientName string, req fleet.Co
 	return resp, err
 }
 
-func (s *ManagedConfigService) handleConfigFetchWithReason(clientName string, req fleet.ConfigFetchRequest) (fleet.ConfigFetchResponse, string, error) {
+type fetchMeta struct {
+	template string
+	textHash string
+}
+
+func (s *ManagedConfigService) resolve(clientName string) (ResolvedConfig, error) {
+	if s.resolveConfig != nil {
+		return s.resolveConfig(clientName)
+	}
 	data, err := s.readConfig(clientName)
 	if err != nil {
-		return fleet.ConfigFetchResponse{}, "", err
+		return ResolvedConfig{}, err
 	}
+	return ResolvedConfig{
+		Bytes:   data,
+		Version: fleet.VersionHash(data),
+		Source:  ConfigSourceDirect,
+	}, nil
+}
+
+func (s *ManagedConfigService) handleConfigFetchWithReason(clientName string, req fleet.ConfigFetchRequest) (fleet.ConfigFetchResponse, string, error) {
+	resp, diffReason, _, err := s.handleConfigFetchWithMeta(clientName, req)
+	return resp, diffReason, err
+}
+
+func (s *ManagedConfigService) handleConfigFetchWithMeta(clientName string, req fleet.ConfigFetchRequest) (fleet.ConfigFetchResponse, string, fetchMeta, error) {
+	resolved, err := s.resolve(clientName)
+	if err != nil {
+		return fleet.ConfigFetchResponse{}, "", fetchMeta{}, err
+	}
+	if resolved.Problem != nil {
+		return fleet.ConfigFetchResponse{}, "", fetchMeta{}, resolved.Problem
+	}
+	if resolved.Source == ConfigSourceNone {
+		return fleet.ConfigFetchResponse{}, "", fetchMeta{}, ErrClientConfigNotFound
+	}
+	data := resolved.Bytes
+	meta := fetchMeta{template: resolved.ServedTemplate, textHash: resolved.ServedTextHash}
 
 	version := fleet.VersionHash(data)
 	var sampleInterval int
@@ -91,7 +125,7 @@ func (s *ManagedConfigService) handleConfigFetchWithReason(clientName string, re
 	}
 
 	if req.Version == version && req.Resync != fleet.ResyncModeFull {
-		return s.handleCurrentFetch(clientName, req, version, data, sampleInterval), "", nil
+		return s.handleCurrentFetch(clientName, req, version, data, sampleInterval), "", meta, nil
 	}
 
 	held, discard, heldErr := s.records.offer(clientName, req.Version, version)
@@ -101,17 +135,17 @@ func (s *ManagedConfigService) handleConfigFetchWithReason(clientName string, re
 	}
 
 	if req.Resync == fleet.ResyncModeFull {
-		return fullFetchResponse(version, data, held, discard, sampleInterval), "", nil
+		return fullFetchResponse(version, data, held, discard, sampleInterval), "", meta, nil
 	}
 	if discard != "" {
-		return fullFetchResponse(version, data, held, discard, sampleInterval), "revert requires full config", nil
+		return fullFetchResponse(version, data, held, discard, sampleInterval), "revert requires full config", meta, nil
 	}
 	if req.Version == "" {
-		return fullFetchResponse(version, data, held, discard, sampleInterval), "", nil
+		return fullFetchResponse(version, data, held, discard, sampleInterval), "", meta, nil
 	}
 
 	resp, diffReason := s.buildDiffOrFullResponse(clientName, req, version, data, held, sampleInterval)
-	return resp, diffReason, nil
+	return resp, diffReason, meta, nil
 }
 
 func (s *ManagedConfigService) handleCurrentFetch(clientName string, req fleet.ConfigFetchRequest, version string, data []byte, sampleInterval int) fleet.ConfigFetchResponse {

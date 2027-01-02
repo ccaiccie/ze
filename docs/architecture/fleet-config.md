@@ -1665,10 +1665,12 @@ and managed components emit these built-in event types:
 
 - Session lifecycle: `device.connect` and `device.disconnect` at authenticated
   session admission and close.
-- Configuration delivery: `config.fetch` when the hub serves a configuration,
-  `config.push` when `config-changed` succeeds, `config.ack` on successful
-  application, and `config.reject` on negative or holding acknowledgement (with
-  safe rejection classification).
+- Configuration delivery: `config.fetch` when the hub serves a configuration
+  (adding `template` and `text-hash` metadata when served from a template) or
+  first records a `template-not-rendered` failure (`outcome: "error"`,
+  deduplicated per reason and problem), `config.push` when `config-changed`
+  succeeds, `config.ack` on successful application, and `config.reject` on
+  negative or holding acknowledgement (with safe rejection classification).
 - Hold and divergence resolution: `config.held` when the hub stores a held
   copy, plus `divergence.adopt` and `divergence.revert` when the running hub
   commits an operator decision.
@@ -1932,9 +1934,9 @@ answer and not an error, and a running client waits (`answeredNoConfig`):
 A first start gets the same answer and has nothing to run, so it waits in
 another way (see "A first start that waits").
 
-No hub sends this answer yet: a hub with no configuration for a client answers the
-fetch with an error. A running client then ends the session and tries again, after a
-delay that grows to a minute. A first start ends with that error.
+The hub answers `no-config` from its `TemplateResolver` whenever a device's
+template cannot be rendered (`template-not-rendered`) or when neither a direct
+file nor a template is assigned (`nothing-assigned`).
 
 Any other answer to a fetch ends the wait and clears the warning. So does the
 end of the session: the next session's first fetch says again whether the client
@@ -2097,6 +2099,47 @@ again.
 | `bus/hub/tree-view/<name>/level` | leaf-list (1 to 8 keys) | Label keys to group by, from the top of the tree down, or `version`, `state` or `group` |
 <!-- source: internal/component/plugin/yang/ze-plugin-conf.yang -- container bus -->
 <!-- source: internal/component/web/fleetui/yang/ze-fleet-ui-conf.yang -- tree-view -->
+
+### Hub Templates and Resolver
+
+The hub constructs an immutable `TemplateCatalogue` alongside `HubConfig` and
+routes effective device resolution through `TemplateResolver`:
+
+1. **Direct file precedence.** When `file/active/client-<name>.conf` exists in
+   storage, those bytes win (`Source: "direct"`) even if the device is assigned
+   to a group or its template fails. Any storage error other than
+   `fs.ErrNotExist` / `ErrClientConfigNotFound` is returned as an error without
+   falling back to a template.
+2. **Template rendering.** Otherwise, `TemplateResolver` resolves the device's
+   group and template and renders `source` with `config.RenderTemplate` using
+   `{{.DeviceName}}`, `{{.Group}}`, and `{{.Labels.<key>}}`. Identical rendered
+   bytes share the same `fleet.VersionHash`.
+3. **Refused or unrenderable entries (`no-config`).** When a device has no
+   direct file and no template (`ConfigSourceNone` without a problem), or hits
+   a start/catalogue refusal or per-device render failure (`TemplateProblem`),
+   `ManagedServer.handleRequest` returns `status: "no-config"` (`held-version`
+   and `sample-interval-seconds` preserved, `discard-version` empty) and counts
+   `ze_managed_config_fetch_total{result="no-config"}`. `ManagedDeviceRecord`
+   stores `last-no-config-reason` and `last-no-config-problem`, cleared only on
+   a `served` or `current` fetch (preserved across storage errors and restarts).
+   A `template-not-rendered` failure emits one `config.fetch` audit entry with
+   `outcome: "error"` and metadata `reason`, `template`, and `label` when
+   the `(reason, problem)` pair changes; `nothing-assigned` emits none.
+4. **Confirmed commit limit after a start refusal.** Because `ReadConfigForStart`
+   keeps refused closed blocks (`bus/hub/template[*]`, `bus/hub/group[*]`,
+   `bus/hub/group[*]/template`, `bus/hub/server[*]/client[*]/group`) out of
+   service startup while strict loads still refuse them, an automatic revert of
+   a `commit confirmed` that repaired such a block stays open while strict
+   validation fails. Operators repair a start-refused template in a plain
+   `commit` of its own (or use `commit accept` or restart Ze). Until item 7 of
+   the hub-runtime fix completes, `commit confirmed` repairs must preserve:
+   (a) revert closure on expiry, (b) identical `doctor-service-not-started`
+   entries, (c) identical per-device problems while unaffected devices keep
+   their served bytes, and (d) continued strict rejection of the broken text.
+<!-- source: internal/component/managed/hub/managed_template.go -- TemplateCatalogue, TemplateResolver, NewTemplateCatalogue, ResolveWithDirect -->
+<!-- source: internal/component/managed/hub/managed.go -- ManagedConfigService.handleConfigFetchWithMeta -->
+<!-- source: internal/component/managed/hub/managed_serve.go -- ManagedServer.handleRequest, applyFetchOutcomeMeta -->
+<!-- source: cmd/ze/hub/managed_server.go -- startManagedServerWithSourceAccess -->
 
 ### Client Side
 

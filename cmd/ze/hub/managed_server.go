@@ -68,10 +68,10 @@ func prepareManagedReload(tree *zeconfig.Tree, srv *managedhub.ManagedServer) (*
 // It is independent of the outbound managed client
 // (RunManagedClient): a hub can serve clients, be a managed client, or both.
 func startManagedServer(ctx context.Context, store storage.Storage, hubConfig *zePlugin.HubConfig, authority zePlugin.Authority, authorityErr error) *managedhub.ManagedServer {
-	return startManagedServerWithSourceAccess(ctx, store, hubConfig, authority, authorityErr, nil)
+	return startManagedServerWithSourceAccess(ctx, store, hubConfig, nil, authority, authorityErr, nil)
 }
 
-func startManagedServerWithSourceAccess(ctx context.Context, store storage.Storage, hubConfig *zePlugin.HubConfig, authority zePlugin.Authority, authorityErr error, sourceAccess *sourceaccess.Policy) *managedhub.ManagedServer {
+func startManagedServerWithSourceAccess(ctx context.Context, store storage.Storage, hubConfig *zePlugin.HubConfig, hubTree *zeconfig.Tree, authority zePlugin.Authority, authorityErr error, sourceAccess *sourceaccess.Policy) *managedhub.ManagedServer {
 	if hubConfig == nil || store == nil {
 		return nil
 	}
@@ -82,12 +82,20 @@ func startManagedServerWithSourceAccess(ctx context.Context, store storage.Stora
 		acceptor = hubConfig.Servers[0]
 	}
 
-	srv, err := managedhub.NewManagedServer(managedhub.ManagedServerConfig{
-		Listeners: listeners,
-		ReadConfig: func(name string) ([]byte, error) {
+	schema, _ := zeconfig.YANGSchema()
+	resolver := managedhub.NewTemplateResolver(
+		managedhub.NewTemplateCatalogue(hubTree, hubConfig, schema),
+		func(name string) ([]byte, error) {
 			return store.ReadFile(managedhub.ClientConfigKey(name))
 		},
-		ReadBaseVersion: managedhub.NewStoreBaseVersionReader(store),
+	)
+
+	srv, err := managedhub.NewManagedServer(managedhub.ManagedServerConfig{
+		Listeners:        listeners,
+		ReadConfig:       resolver.ReadConfig,
+		ResolveConfig:    resolver.Resolve,
+		TemplateResolver: resolver,
+		ReadBaseVersion:  managedhub.NewStoreBaseVersionReader(store),
 		// The same store keeps the copy each holding client sends of its
 		// configuration, beside that client's configuration.
 		Store:   store,

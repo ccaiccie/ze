@@ -2123,7 +2123,7 @@ func runYANGConfig(store storage.Storage, configPath string, data []byte, plugin
 	if managedPolicyErr != nil {
 		managedServerStartupFailed(blockUnservable("managed config server", "bus hub", configPath, managedPolicyErr))
 	} else {
-		managedServer = startManagedServerWithSourceAccess(managedCtx, store, &hubConfig, authority, caErr, managedSourceAccess)
+		managedServer = startManagedServerWithSourceAccess(managedCtx, store, &hubConfig, loadResult.Tree, authority, caErr, managedSourceAccess)
 	}
 	if managedServer != nil {
 		// The hub MUST join this server before returning the borrowed store.

@@ -159,6 +159,12 @@ func decodeDeviceRecord(name string, data []byte) (ManagedDeviceRecord, error) {
 	if max(len(record.LastFetchError), len(record.AckError)) > managedDetailMax {
 		return record, errors.New("device record error detail exceeds its byte limit")
 	}
+	if len(record.LastNoConfigReason) > FleetAuditMetadataKeyMax {
+		return record, errors.New("device record no-config reason exceeds its byte limit")
+	}
+	if len(record.LastNoConfigProblem) > managedDetailMax {
+		return record, errors.New("device record no-config problem exceeds its byte limit")
+	}
 	if record.Inventory != nil {
 		if record.Inventory.ReceivedAt.IsZero() {
 			return record, errors.New("device record inventory snapshot is missing received-at")

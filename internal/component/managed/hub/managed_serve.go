@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/netip"
@@ -99,6 +100,11 @@ type ManagedListener struct {
 type ManagedServerConfig struct {
 	Listeners  []ManagedListener // One per server block that declares client entries.
 	ReadConfig ConfigReader      // Reads a client's config by name (over the hub blob store).
+	// ResolveConfig optionally resolves a device's configuration source,
+	// template attribution, or render problem alongside its bytes.
+	ResolveConfig ResolvedConfigReader
+	// TemplateResolver holds the hub's atomic template catalog when wired.
+	TemplateResolver *TemplateResolver
 	// ReadBaseVersion optionally resolves historical raw config bytes for
 	// (name, version) so HandleConfigFetch can compute line diffs. When nil
 	// and Store is non-nil, NewManagedServer installs NewStoreBaseVersionReader(Store).
@@ -211,6 +217,7 @@ type ManagedServer struct {
 	// pointer is also the destination for config-changed. Guarded by mu.
 	recordIO             *managedRecordIO
 	chains               *managedChainStore
+	templates            *TemplateResolver
 	history              *ManagedHistoryStore
 	alarms               *ManagedAlarmStore
 	audit                *ManagedAuditStore
@@ -319,7 +326,7 @@ type managedBound struct {
 // or the daemon root the operator exported into the client's pki ca block. The
 // root outlives a restart, so a reissued leaf needs no client change.
 func NewManagedServer(cfg ManagedServerConfig) (*ManagedServer, error) { //nolint:gocritic // hugeParam: cold startup constructor; value copy isolates local defaults from caller and preserves exported signature
-	if cfg.ReadConfig == nil {
+	if cfg.ReadConfig == nil && cfg.ResolveConfig == nil {
 		return nil, errors.New("managed server: ReadConfig is required")
 	}
 	if cfg.LoadAuthority != nil {
@@ -372,8 +379,25 @@ func NewManagedServer(cfg ManagedServerConfig) (*ManagedServer, error) { //nolin
 	if readBaseVersion == nil && cfg.Store != nil {
 		readBaseVersion = NewStoreBaseVersionReader(cfg.Store)
 	}
+	readConfig := cfg.ReadConfig
+	if readConfig == nil && cfg.ResolveConfig != nil {
+		readConfig = func(name string) ([]byte, error) {
+			resolved, resErr := cfg.ResolveConfig(name)
+			if resErr != nil {
+				return nil, resErr
+			}
+			if resolved.Problem != nil {
+				return nil, resolved.Problem
+			}
+			if resolved.Source == ConfigSourceNone {
+				return nil, ErrClientConfigNotFound
+			}
+			return resolved.Bytes, nil
+		}
+	}
 	chains := newManagedChainStore(cfg.Store)
-	svc := newManagedConfigService(cfg.ReadConfig)
+	svc := newManagedConfigService(readConfig)
+	svc.resolveConfig = cfg.ResolveConfig
 	svc.readBaseVersion = readBaseVersion
 	svc.chainStore = chains
 	svc.records = newHeldRecords(cfg.Store)
@@ -383,6 +407,7 @@ func NewManagedServer(cfg ManagedServerConfig) (*ManagedServer, error) { //nolin
 		devices:        devices,
 		recordIO:       newManagedRecordIO(cfg.Store),
 		chains:         chains,
+		templates:      cfg.TemplateResolver,
 		now:            cfg.Clock.Now,
 		source:         source,
 		initialCertErr: certErr,
@@ -976,8 +1001,20 @@ func (s *ManagedServer) handleRequest(name string, mc *rpc.MuxConn, req *rpc.Req
 			return
 		}
 		session.fetched = fr.Version
-		resp, diffReason, err := s.svc.handleConfigFetchWithReason(name, fr)
-		if fenceErr := s.recordFetch(name, mc, fr.Version, resp, err); fenceErr != nil {
+		resp, diffReason, fetchMetaInfo, err := s.svc.handleConfigFetchWithMeta(name, fr)
+		var problemText string
+		var noConfigProb *TemplateProblem
+		if prob, isProb := errors.AsType[*TemplateProblem](err); isProb {
+			noConfigProb = prob
+			problemText = prob.Problem
+			resp = s.buildNoConfigResponse(name, fleet.NoConfigTemplateNotRendered, prob.MissingLabel)
+			err = nil
+		} else if errors.Is(err, ErrClientConfigNotFound) || errors.Is(err, fs.ErrNotExist) {
+			resp = s.buildNoConfigResponse(name, fleet.NoConfigNothingAssigned, "")
+			err = nil
+		}
+		emitNoConfigAudit, fenceErr := s.recordFetchWithProblem(name, mc, fr.Version, resp, problemText, err)
+		if fenceErr != nil {
 			s.mFetch.With("error").Inc()
 			_ = mc.SendError(s.ctx, req.ID, fenceErr.Error())
 			return
@@ -1002,7 +1039,7 @@ func (s *ManagedServer) handleRequest(name string, mc *rpc.MuxConn, req *rpc.Req
 			_ = mc.SendError(s.ctx, req.ID, tb.String())
 			return
 		}
-		s.applyFetchOutcome(name, fr, resp, diffReason, session)
+		s.applyFetchOutcomeMeta(name, fr, resp, diffReason, fetchMetaInfo, noConfigProb, emitNoConfigAudit, session)
 		if err := mc.SendResult(s.ctx, req.ID, resp); err != nil {
 			s.noteConfigFetchDeliveryFailure(name, mc, err)
 		}
@@ -1708,9 +1745,48 @@ func (s *ManagedServer) connectedClients() []string {
 	return out
 }
 
+// TemplateResolver returns the server's active template resolver, or nil when
+// constructed without one.
+func (s *ManagedServer) TemplateResolver() *TemplateResolver {
+	if s == nil {
+		return nil
+	}
+	return s.templates
+}
+
+func (s *ManagedServer) buildNoConfigResponse(clientName, reason, missingLabel string) fleet.ConfigFetchResponse {
+	resp, err := fleet.NoConfigAnswer(reason, missingLabel)
+	if err != nil {
+		resp = fleet.ConfigFetchResponse{Status: fleet.FetchStatusNoConfig, Reason: reason, Label: missingLabel}
+	}
+	held, heldErr := s.svc.records.heldVersion(clientName)
+	if heldErr != nil {
+		managedLogger().Warn("the hub could not read the held copy of a managed client's configuration, so no-config names none",
+			"code", diagnostic.CodeDoctorStoreIntegrity, "name", clientName, "error", heldErr)
+	}
+	resp.HeldVersion = held
+	if s.svc.sampleInterval != nil {
+		resp.SampleIntervalSeconds = s.svc.sampleInterval()
+	}
+	return resp
+}
+
 // Stop closes sessions, waits for serving goroutines and flushes device history.
 // The caller MUST allow Stop to finish before reusing or closing the store.
 func (s *ManagedServer) applyFetchOutcome(name string, fr fleet.ConfigFetchRequest, resp fleet.ConfigFetchResponse, diffReason string, session *managedSession) {
+	s.applyFetchOutcomeMeta(name, fr, resp, diffReason, fetchMeta{}, nil, false, session)
+}
+
+func (s *ManagedServer) applyFetchOutcomeMeta(
+	name string,
+	fr fleet.ConfigFetchRequest,
+	resp fleet.ConfigFetchResponse,
+	diffReason string,
+	metaInfo fetchMeta,
+	noConfigProb *TemplateProblem,
+	emitNoConfigAudit bool,
+	session *managedSession,
+) {
 	switch resp.Status {
 	case managedFetchStatusCurrent:
 		s.mFetch.With(managedFetchStatusCurrent).Inc()
@@ -1728,6 +1804,28 @@ func (s *ManagedServer) applyFetchOutcome(name string, fr fleet.ConfigFetchReque
 	case fleet.FetchStatusNoConfig:
 		s.mFetch.With(fleet.FetchStatusNoConfig).Inc()
 		session.clearPending()
+		if emitNoConfigAudit {
+			meta := map[string]string{"reason": resp.Reason}
+			var summary string
+			if noConfigProb != nil {
+				summary = noConfigProb.Problem
+				if noConfigProb.Template != "" {
+					meta["template"] = noConfigProb.Template
+				}
+				if noConfigProb.MissingLabel != "" {
+					meta["label"] = noConfigProb.MissingLabel
+				}
+			}
+			s.recordAudit(FleetAuditEntry{
+				Type:     FleetAuditConfigFetch,
+				Device:   name,
+				Actor:    fleetAuditActorHub,
+				Surface:  fleetAuditSurfaceSession,
+				Outcome:  FleetAuditOutcomeError,
+				Summary:  summary,
+				Metadata: meta,
+			})
+		}
 	default:
 		s.mFetch.With("served").Inc()
 		prevMode := session.pendingMode
@@ -1749,6 +1847,11 @@ func (s *ManagedServer) applyFetchOutcome(name string, fr fleet.ConfigFetchReque
 		if fetchMode == "" {
 			fetchMode = fleet.FetchModeFull
 		}
+		auditMeta := map[string]string{"mode": fetchMode}
+		if metaInfo.template != "" {
+			auditMeta["template"] = metaInfo.template
+			auditMeta["text-hash"] = metaInfo.textHash
+		}
 		s.recordAudit(FleetAuditEntry{
 			Type:            FleetAuditConfigFetch,
 			Device:          name,
@@ -1757,7 +1860,7 @@ func (s *ManagedServer) applyFetchOutcome(name string, fr fleet.ConfigFetchReque
 			Outcome:         FleetAuditOutcomeSuccess,
 			Version:         resp.Version,
 			PreviousVersion: fr.Version,
-			Metadata:        map[string]string{"mode": fetchMode},
+			Metadata:        auditMeta,
 		})
 	}
 }

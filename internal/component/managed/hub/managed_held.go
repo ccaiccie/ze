@@ -359,6 +359,23 @@ func (h *heldRecords) offer(name, request, served string) (held, discard string,
 	return record.version, discard, nil
 }
 
+// heldVersion returns the version hash of the held configuration copy for name
+// without evaluating revert decisions, for no-config replies.
+func (h *heldRecords) heldVersion(name string) (string, error) {
+	if h == nil {
+		return "", nil
+	}
+	record, found, err := ReadHeldRecord(h.store, name)
+	if err != nil {
+		return "", err
+	}
+	// refuse-by-default: guards ManagedServer.buildNoConfigResponse -- empty version means no held copy is kept for this client.
+	if !found {
+		return "", nil
+	}
+	return record.version, nil
+}
+
 // write stores record as the record of client name, replacing any earlier
 // one with whatever it held: a newer copy from the client drops the revert
 // decision of the copy it replaces, because that decision was taken on

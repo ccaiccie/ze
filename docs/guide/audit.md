@@ -173,7 +173,7 @@ the log.
 |------------|---------------|
 | `device.connect` | A managed device completes TLS and token authentication on the hub |
 | `device.disconnect` | An authenticated managed device session closes |
-| `config.fetch` | The hub serves a configuration (full or diff) in answer to `config-fetch` |
+| `config.fetch` | The hub serves a configuration (full or diff) in answer to `config-fetch`, or first records a failed template render (`outcome` `error`, deduplicated per reason and problem) |
 | `config.push` | The hub delivers a `config-changed` notice to a connected device |
 | `config.ack` | A managed device acknowledges that it applied a configuration |
 | `config.reject` | A managed device refuses a configuration or reports that it holds a local edit |

@@ -26,7 +26,7 @@ What you get, and what you do not:
 
 | Fleet configuration does | Fleet configuration does not |
 |--------------------------|------------------------------|
-| Keep one full configuration for each client, on the hub | Build a configuration from a template: each client has its own file |
+| Keep per-client overrides (`client-<name>.conf`) and render shared group templates (`bus hub template` / `group`) | Silently ignore missing template variables or overwrite a device's held local edit |
 | Push a change to the one client it belongs to | Roll a change out to a group of clients in stages |
 | Track each device's state, labels, version, inventory, health, 7-day metric history, alarms, and fleet audit log (`show fleet devices`, `device`, `health`, `sample`, `alarm`, `audit`) | Automatically enroll undeclared devices, acknowledge or silence alarms, or replace Prometheus for arbitrary metrics and long-term retention |
 | Keep a client running when the hub is down | Run a device without its hub-served or cached configuration |
@@ -275,10 +275,9 @@ stop the wait. No configuration was written, and `ze start` asks the hub again.
 With `--hub-trust-first-use`, the client keeps the authority it accepted. If that
 was the wrong hub, run `ze init --managed --force` again before `ze start`.
 
-A hub of this version does not send that answer yet. When it has no
-configuration for the client, it answers with an error, and the first start
-stops with it. Give the hub the client's configuration, then run `ze start`
-again.
+Ze sends the rendered template or direct override from `TemplateResolver`, and
+answers `no-config` with the reason when a template cannot render (such as an
+unset device label) or when nothing is assigned yet.
 <!-- source: cmd/ze/ze_core_start.go -- cmdStartManaged, readManagedBootstrap, fetchInitialConfig -->
 <!-- source: cmd/ze/ze_core_start_wait.go -- waitForFirstConfig -->
 
@@ -1132,7 +1131,7 @@ The hub records fifteen built-in fleet audit event types:
 |------------|---------|
 | `device.connect` | Managed client authenticated and opened a hub session |
 | `device.disconnect` | Managed client hub session ended |
-| `config.fetch` | Hub served a configuration fetch answer to a client |
+| `config.fetch` | Hub served a configuration fetch answer (`served`, `current`) or recorded the first failed template render (`error`) |
 | `config.push` | Hub pushed a `config-changed` notice to a connected client |
 | `config.ack` | Client reported a successful configuration apply |
 | `config.reject` | Client refused to apply a hub-served configuration |
@@ -1426,6 +1425,42 @@ Start with `show doctor` on the hub, and `ze doctor` on the client.
 <!-- source: internal/component/managed/report.go -- startSessionReporter, ProjectFleetHealth -->
 <!-- source: internal/component/managed/client.go -- configFetchTimeout, handleConfigChangedRequest -->
 <!-- source: internal/component/managed/cmd_fleet.go -- noDeclaredHub, daemonClientReport, reportOf -->
+
+If the hub started with a refused template or group assignment (`doctor-service-not-started`), unaffected services keep running while affected devices retain their active configuration. Correct a start-refused template in a plain `commit` of its own rather than combining it with hub access changes; if you used `commit confirmed`, run `commit accept` (or restart Ze to return to the pre-window text).
+
+### Templates and Device Groups
+
+Instead of maintaining a separate `client-<name>.conf` per router, define shared
+templates under `bus hub template` using `{{.DeviceName}}`, `{{.Group}}`, and
+`{{.Labels.<key>}}`, link them from `bus hub group`, and assign each client with
+`group <name>`:
+
+```ze
+bus {
+    hub {
+        template edge-default {
+            source "system {\n    host {{.DeviceName}};\n    domain {{.Labels.site}};\n}\n";
+        }
+        group region-west {
+            template edge-default;
+        }
+        server central {
+            ip 0.0.0.0;
+            port 1791;
+            secret "remote-plugin-secret-of-32-character";
+            client edge-01 {
+                secret "edge-01-secret-of-at-least-32-chars";
+                group region-west;
+                label site { value lon; }
+            }
+        }
+    }
+}
+```
+
+A direct `client-<name>.conf` file on the hub always overrides a group's
+template for that single device. Write any secrets inside a template using `$9$`
+ciphertexts from `ze secret encode`.
 
 ## Reference
 

@@ -76,18 +76,20 @@ type ManagedDeviceRecord struct {
 	// came last. It is stored and not derived from the last fetch and the last
 	// acknowledgement, because an acknowledgement that applied nothing replaces
 	// the applied one before it and does not change what the device runs.
-	RunningVersion  string                    `json:"running-version,omitempty"`
-	LastFetchResult ManagedFetchResult        `json:"last-fetch-result,omitzero"`
-	LastFetchError  string                    `json:"last-fetch-error,omitempty"`
-	LastAck         time.Time                 `json:"last-ack,omitzero"`
-	AckResult       ManagedAckResult          `json:"ack-result,omitzero"`
-	AckVersion      string                    `json:"ack-version,omitempty"`
-	AckError        string                    `json:"ack-error,omitempty"`
-	AckRejectKind   string                    `json:"ack-reject-kind,omitempty"`
-	RemovedAt       time.Time                 `json:"removed-at,omitzero"`
-	Inventory       *ManagedInventorySnapshot `json:"inventory,omitempty"`
-	Health          *ManagedHealthSnapshot    `json:"health,omitempty"`
-	Relay           ManagedRelayState         `json:"relay,omitzero"`
+	RunningVersion      string                    `json:"running-version,omitempty"`
+	LastFetchResult     ManagedFetchResult        `json:"last-fetch-result,omitzero"`
+	LastFetchError      string                    `json:"last-fetch-error,omitempty"`
+	LastNoConfigReason  string                    `json:"last-no-config-reason,omitempty"`
+	LastNoConfigProblem string                    `json:"last-no-config-problem,omitempty"`
+	LastAck             time.Time                 `json:"last-ack,omitzero"`
+	AckResult           ManagedAckResult          `json:"ack-result,omitzero"`
+	AckVersion          string                    `json:"ack-version,omitempty"`
+	AckError            string                    `json:"ack-error,omitempty"`
+	AckRejectKind       string                    `json:"ack-reject-kind,omitempty"`
+	RemovedAt           time.Time                 `json:"removed-at,omitzero"`
+	Inventory           *ManagedInventorySnapshot `json:"inventory,omitempty"`
+	Health              *ManagedHealthSnapshot    `json:"health,omitempty"`
+	Relay               ManagedRelayState         `json:"relay,omitzero"`
 }
 
 // ManagedDevice is a caller-owned snapshot. The live fields die with the server.
@@ -366,28 +368,50 @@ func (s *ManagedServer) checkActiveSession(name string, mc *rpc.MuxConn, op stri
 	return err
 }
 
+//nolint:unparam // wrapper kept for unit tests whose fixture client name is constant
 func (s *ManagedServer) recordFetch(name string, mc *rpc.MuxConn, version string, resp fleet.ConfigFetchResponse, fetchErr error) error {
+	_, err := s.recordFetchWithProblem(name, mc, version, resp, "", fetchErr)
+	return err
+}
+
+func (s *ManagedServer) recordFetchWithProblem(name string, mc *rpc.MuxConn, version string, resp fleet.ConfigFetchResponse, problemText string, fetchErr error) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	device, err := s.activeSessionLocked(name, mc, "config-fetch")
 	if err != nil {
-		return err
+		return false, err
 	}
 	device.LastFetch = s.now().UTC()
 	device.DeviceVersion = version
 	device.RunningVersion = version
 	device.LastFetchError = ""
+	emitNoConfigAudit := false
 	switch {
 	case fetchErr != nil:
 		device.LastFetchResult = ManagedFetchError
 		device.LastFetchError = boundedManagedDetail(fetchErr.Error())
 	case resp.Status == managedFetchStatusCurrent:
 		device.LastFetchResult = ManagedFetchCurrent
+		device.LastNoConfigReason = ""
+		device.LastNoConfigProblem = ""
+	case resp.Status == fleet.FetchStatusNoConfig:
+		device.LastFetchResult = ManagedFetchNoConfig
+		boundedProblem := boundedManagedDetail(problemText)
+		if resp.Reason == fleet.NoConfigTemplateNotRendered {
+			emitNoConfigAudit = device.LastNoConfigReason != resp.Reason || device.LastNoConfigProblem != boundedProblem
+			device.LastNoConfigReason = resp.Reason
+			device.LastNoConfigProblem = boundedProblem
+		} else {
+			device.LastNoConfigReason = resp.Reason
+			device.LastNoConfigProblem = ""
+		}
 	default:
 		device.LastFetchResult = ManagedFetchServed
+		device.LastNoConfigReason = ""
+		device.LastNoConfigProblem = ""
 	}
 	s.dirtyDeviceLocked(name)
-	return nil
+	return emitNoConfigAudit, nil
 }
 
 func (s *ManagedServer) recordAck(name string, mc *rpc.MuxConn, ack fleet.ConfigAck, result ManagedAckResult) error {
@@ -524,9 +548,10 @@ const (
 	ManagedFetchServed
 	ManagedFetchCurrent
 	ManagedFetchError
+	ManagedFetchNoConfig
 )
 
-var fetchResultWords = [...]string{"", "served", managedFetchStatusCurrent, "error"}
+var fetchResultWords = [...]string{"", "served", managedFetchStatusCurrent, "error", fleet.FetchStatusNoConfig}
 
 // ManagedAckResult says what the hub recorded for the most recent config-ack.
 type ManagedAckResult uint8

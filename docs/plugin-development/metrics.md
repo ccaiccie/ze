@@ -461,7 +461,7 @@ Use labels for runtime dimensions. Never encode variable data in metric names.
 | `ze_managed_clients_declared` | Gauge | | managed (hub server): managed clients declared in the running configuration |
 | `ze_managed_clients_connected` | Gauge | | managed (hub server) |
 | `ze_managed_handshakes_pending` | Gauge | | managed (hub server): unauthenticated managed handshakes in progress (capped at 32) |
-| `ze_managed_config_fetch_total` | CounterVec | result | managed (hub server) |
+| `ze_managed_config_fetch_total` | CounterVec | result | managed (hub server): config fetch requests (`served`, `current`, `no-config`, `error`) |
 | `ze_managed_config_changed_pushed_total` | Counter | | managed (hub server) |
 | `ze_managed_device_records_written_total` | CounterVec | result | managed (hub server): device history writes (`ok` or `failed`) |
 | `ze_managed_config_held_total` | CounterVec | result | managed (hub server): held configuration copies received (`stored` or `refused`) |
