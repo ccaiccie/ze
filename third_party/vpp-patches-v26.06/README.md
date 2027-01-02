@@ -36,6 +36,7 @@ them.
 | 0112 (Ze) | Route WireGuard handshake/keepalive control packets via `peer->table_id` (`src/plugins/wireguard/wireguard_send.c`) when the underlay lives in a non-zero FIB table |
 | 0113 (Ze) | Redirect IPv4 punted packets (such as Router Alert IP-option frames) from LCP host TAPs to their paired physical interface (`src/plugins/linux-cp/lcp_interface.c`) |
 | 0114 (Ze) | Mark read-only FIB query API handlers (`ip_table_dump`, `ip_route_dump`, `ip_route_v2_dump`, `ip_route_lookup`, `ip_route_lookup_v2`, `mpls_route_dump`, `fib_source_dump`) MP-safe so dumps and exact lookups do not acquire the worker barrier or stop packet forwarding |
+| 0115 (Ze) | Add stateless cursor-paginated MP-safe `ip_route_v2_get` RPC (`~1 ms` / `512`-route chunks, single-table or `all_tables`) so single-threaded (`workers 0`) forwarding and concurrent main-thread control-plane RPCs are never stalled across large route scans |
 | `ze/0100` (Ze) | Add a lab-only regression of control binding validation (`test pppoe cp-binding`), leaving the binding producer unchanged |
 | `ze/0101` (Ze) | Validate control binding software indices and refuse deletion unless both mappings identify the exact pair |
 | `ze/0102` (Ze) | Exercise the three receive lanes and control dispatch through the native graph (`test pppoe receive-bounds`) |
@@ -252,10 +253,41 @@ v26.06 with worker thread `vpp_wk_0`, 150,000 `ze-fib-vpp` routes and 60,000
 | Unpatched (`2026-12-28`) | `took=603.7ms`, `max_gap=588.5ms`, `max_rtt=588ms` | `took=362.1ms`, `replies_during=0`, `max_gap=362.1ms` | RED (worker barrier paused forwarding across both dumps) |
 | Patched `0114` (`2027-01-02`) | `took=554.9ms`, `replies_during=50`, `max_gap=12.0ms`, `max_rtt=557µs` | `took=250.6ms`, `replies_during=23`, `max_gap=11.0ms`, `max_rtt=564µs` | GREEN (0% loss across 101 pings, overall `max_rtt=1.53ms`) |
 
-Caveats that remain unchanged by `0114`: on single-threaded VPP (`workers 0`),
-main thread 0 also forwards packets so a large dump shares CPU with forwarding;
-on multi-worker VPP, main thread 0 still runs one binary API handler at a time
-while streaming a full table (~4.5 s at 1,000,000 routes).
+These remaining main-thread caveats are resolved by `0115`: on
+single-threaded VPP (`workers 0`), main thread 0 yields between ~1 ms / 512-route
+chunks of `ip_route_v2_get`; on multi-worker VPP, `vl_api_clnt_process`
+interleaves concurrent `ip_route_add_del_v2` mutations and `ControlPing`
+between chunks.
+
+## What 0115 changes
+
+Even with MP-safe dumps (`0114`), streaming an entire large FIB inside one
+`ip_route_v2_dump` call keeps VPP main thread 0 busy until every route is sent
+(~4.5 s at 1,000,000 routes). That stalls packet forwarding on single-threaded
+VPP (`workers 0`, where thread 0 also forwards packets) and starves concurrent
+binary-API control-plane calls (such as `ip_route_add_del_v2`, VRF teardown,
+or `ControlPing`) because `vl_api_clnt_process` dispatches one request at a
+time.
+
+`0115-fib-chunked-route-get.patch` adds a stateless, cursor-paginated, MP-safe
+RPC without changing any existing message CRC:
+
+| Component | Change |
+|-----------|--------|
+| `src/vnet/fib/fib_entry.h`, `src/vnet/fib/fib_entry.c` | Export `fib_entry_pool_at_or_next` and `fib_entry_pool_next` for stateless cursor traversal over `fib_entry_pool` |
+| `src/vnet/ip/ip.api` | Define `ip_route_v2_get` (`cursor`, `src`, `all_tables`, `table`) and `ip_route_v2_get_reply` (`retval`, `cursor`) streaming unchanged `ip_route_v2_details`; leave `ip_route_v2_dump` and `ip_route_v2_details` CRCs intact |
+| `src/vnet/ip/ip_api.c` | Implement `vl_api_ip_route_v2_get_t_handler`: scan up to `512` matching active routes or `vl_api_process_may_suspend` (~1 ms, checked at least every 64 scanned entries), return `VNET_API_ERROR_EAGAIN` with the next cursor while more entries remain (or `0` with `~0` at end), hold zero VPP state across chunks, and mark both `ip_route_v2_get` and `ip_route_v2_get_reply` MP-safe |
+| `src/vnet/ip/ip_test.c` | Define VAT placeholders `api_ip_route_v2_get` and `vl_api_ip_route_v2_get_reply_t_handler` required by generated `ip.api_test.c` |
+
+Live verification on VPP v26.06 (`150,000` `ze-fib-vpp` routes; plus `60,000`
+`lcp-rt` routes in forwarding tests, 10 ms `ping -D`):
+
+| Scenario | Before (`0114`, `ip_route_v2_dump`) | After (`0115`, `ip_route_v2_get`) | Test |
+|----------|------------------------------------|-----------------------------------|------|
+| Single-threaded forwarding (`workers 0`) | `fib-vpp`: `took=806.06ms`, `max_gap=780.43ms`, `max_rtt=779ms`; `fib-vpp-linux-routes`: `took=1.279s`, `max_gap=355.92ms`, `max_rtt=341ms` (RED) | `fib-vpp`: `took=616.16ms`, `replies_during=61`, `max_gap=11.19ms`, `max_rtt=2.85ms`; `fib-vpp-linux-routes`: `took=279.86ms`, `replies_during=28`, `max_gap=11.14ms`, `max_rtt=2.8ms`; 119/119 pings, `max_rtt=3.63ms` (GREEN) | `TestVPPDriftSingleThreadedDoesNotFreezeForwarding` |
+| Multi-worker main-thread control plane (`workers 1`) | `drift_took=681.72ms`, `completed_during=2`, `mutations_during=1`, `max_rpc_rtt=663.87ms` (RED) | `drift_took=869.44ms`, `completed_during=86/86`, `mutations_during=43` live `ip_route_add_del_v2` calls + 43 `ControlPing` calls, `max_rpc_rtt=9.12ms` (GREEN) | `TestVPPDriftDoesNotStallControlPlane` |
+| Multi-worker packet forwarding (`workers 1`) | `fib-vpp`: `took=554.9ms`, `replies_during=50`, `max_gap=12.0ms`; `fib-vpp-linux-routes`: `took=250.6ms`, `replies_during=23`, `max_gap=11.0ms` | `fib-vpp`: `took=705.05ms`, `replies_during=68`, `max_gap=13.08ms`, `max_rtt=1.89ms`; `fib-vpp-linux-routes`: `took=315.44ms`, `replies_during=29`, `max_gap=13.07ms`, `max_rtt=984µs`; 126/126 pings (GREEN) | `TestVPPDriftDoesNotStopForwarding` |
+| Route/label drift fidelity across 10 drift + restore shapes | All shapes matched | All 10/10 subtests PASS (11.04s) | `TestVPPDriftDeployment` |
 
 ## Building and using it
 
@@ -274,7 +306,8 @@ writes `/usr/share/doc/vpp/proof-variant`.
 `Dockerfile.api` applies the same two baseline patch layers (`*.patch` then
 `ze/*.patch`, excluding `proof/`) to the pinned source without compiling C and
 runs `src/tools/vppapigen/vppapigen.py` to emit JSON for `pppoe`, `feature`,
-`interface_types`, `ethernet_types`, `ip_types`, and `memclnt`.
+`interface_types`, `ethernet_types`, `ip_types`, `fib_types`, `mfib_types`,
+`ip`, and `memclnt`.
 
 Run `./le build vpp deployment`. It builds the image as `ze-vpp-deployment`
 and keeps it in `le`'s persistent image cache, keyed by the Dockerfile, this
@@ -315,7 +348,7 @@ Every bundled binary component's licence and distribution clause (reviewed again
 
 | Component | Licence | Source archive | Distribution clause relied on |
 |-----------|---------|----------------|-------------------------------|
-| `vpp` (and Ze's patches `0098`–`0114`, `ze/0100`–`0105`, `vpp_plugins`, `vpp_crypto_engines`, `vpp_drivers`) | `Apache-2.0` | Not required | Apache-2.0 §4(a),(c): redistribute binary object form with a copy of the Licence (`licences/vpp-LICENSE`) and retain existing notices |
+| `vpp` (and Ze's patches `0098`–`0115`, `ze/0100`–`0105`, `vpp_plugins`, `vpp_crypto_engines`, `vpp_drivers`) | `Apache-2.0` | Not required | Apache-2.0 §4(a),(c): redistribute binary object form with a copy of the Licence (`licences/vpp-LICENSE`) and retain existing notices |
 | `dpdk` (`libdpdk.a` linked into `dpdk_plugin.so`) | `BSD-3-Clause` | Not required | BSD-3-Clause clauses 1–3: redistribute binaries reproducing copyright notice, conditions, and disclaimer (`licences/dpdk-LICENSE`) |
 | `libc6` (`libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2`) | `LGPL-2.1-or-later` | `sources/glibc_*.orig.tar.xz` (+ `.debian.tar.xz`, `.dsc`) | LGPL-2.1 §4 / §6(a): binary redistribution accompanied by copyright notice (`licences/libc6-copyright`) and the complete corresponding machine-readable source code as release assets |
 | `libnl-3-200`, `libnl-route-3-200` (`libnl-3.so.200`, `libnl-route-3.so.200`) | `LGPL-2.1-only` | `sources/libnl3_*.orig.tar.gz` (+ `.debian.tar.xz`, `.dsc`) | LGPL-2.1 §4 / §6(a): binary shared-library redistribution with notice (`licences/libnl-3-200-copyright`, `licences/libnl-route-3-200-copyright`) and complete corresponding source archives |

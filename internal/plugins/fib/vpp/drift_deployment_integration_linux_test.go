@@ -32,11 +32,13 @@ import (
 	"go.fd.io/govpp/binapi/interface_types"
 	"go.fd.io/govpp/binapi/ip"
 	"go.fd.io/govpp/binapi/ip_types"
+	"go.fd.io/govpp/binapi/memclnt"
 	"go.fd.io/govpp/binapi/mpls"
 
 	"github.com/ze-software/ze/internal/component/iface"
 	sysribevents "github.com/ze-software/ze/internal/component/sysrib/events"
 	vppcomp "github.com/ze-software/ze/internal/component/vpp"
+	zeip "github.com/ze-software/ze/internal/component/vpp/binapi/ip"
 	"github.com/ze-software/ze/internal/core/bgp/routeaction"
 	"github.com/ze-software/ze/internal/core/drift"
 	"github.com/ze-software/ze/internal/core/mplsfib"
@@ -527,6 +529,300 @@ func TestVPPDriftDoesNotStopForwarding(t *testing.T) {
 	assert.Less(t, linuxMaxGap, linuxTook/2, "forwarding paused across fib-vpp-linux-routes dump")
 	assert.Less(t, driftMaxRTT, driftTook/3, "packet RTT inflated by worker barrier during fib-vpp drift dump")
 	assert.Less(t, linuxMaxRTT, linuxTook/3, "packet RTT inflated by worker barrier during fib-vpp-linux-routes dump")
+}
+
+// TestVPPDriftSingleThreadedDoesNotFreezeForwarding proves live on
+// single-threaded VPP (workers 0, where main thread 0 is both binary-API and
+// forwarding thread) that cursor-paginated ip_route_v2_get keeps packet
+// forwarding responsive across both the fib-vpp drift check and
+// fib-vpp-linux-routes doctor check.
+//
+// VALIDATES: VPP patch 0115-fib-chunked-route-get yields thread 0 every ~1ms /
+// 512 routes so single-threaded VPP forwards packets with zero loss and bounded
+// RTT throughout full-table route reads.
+// PREVENTS: full-table drift or doctor checks freezing packet forwarding when
+// VPP runs without dedicated worker threads (workers 0).
+// Red when: ip_route_v2_get is unavailable or a synchronous dump hogs thread 0
+// for the entire walk (unpatched 0114 freezes forwarding during both checks).
+func TestVPPDriftSingleThreadedDoesNotFreezeForwarding(t *testing.T) {
+	conn, vppctl, run, sockDir, container := startVPPDriftContainerWith(t, "2G", "256M", vppcomp.CPUSettings{}, vppcomp.CPUInventory{}, true)
+
+	threads := vppctl("show", "threads")
+	t.Logf("VPP threads:\n%s", strings.TrimSpace(threads))
+	require.Contains(t, threads, "vpp_main")
+	require.NotContains(t, threads, "vpp_wk_")
+
+	setupForwardingNamespaces(t, run, vppctl)
+
+	warmup := run("ip", "netns", "exec", "src", "ping", "-n", "-c", "3", "-W", "1", "198.51.100.2")
+	t.Logf("Warmup ping:\n%s", strings.TrimSpace(warmup))
+
+	ch, err := conn.NewChannel()
+	require.NoError(t, err)
+	t.Cleanup(ch.Close)
+	require.NoError(t, ch.CheckCompatiblity(
+		&fib.FibSourceAdd{}, &fib.FibSourceAddReply{},
+		&ip.IPRouteAddDelV2{}, &ip.IPRouteAddDelV2Reply{},
+		&ip.IPRouteV2Dump{}, &ip.IPRouteV2Details{},
+		&mpls.MplsRouteDump{}, &mpls.MplsRouteDetails{},
+	))
+
+	lcpAddReply := &fib.FibSourceAddReply{}
+	require.NoError(t, ch.SendRequest(&fib.FibSourceAdd{
+		Src: fib.FibSource{Name: linuxStaticSourceName, Priority: fibSourcePriority},
+	}).ReceiveReply(lcpAddReply))
+	pg0Index := resolveVPPL3VPNSwIfIndex(t, ch, "pg0")
+	installLinuxSourceRoutes(t, ch, lcpAddReply.ID, uint32(pg0Index), vppDriftForwardingLinuxRoutes)
+
+	f := openForwardingDriftWriter(t, conn, uint32(pg0Index), vppDriftForwardingRoutes)
+
+	pingLogPath := filepath.Join(sockDir, "ping.log")
+	pingPIDPath := filepath.Join(sockDir, "ping.pid")
+	docker := interoplab.NewDocker()
+	stopPing := startContainerPing(t, docker, container, pingLogPath, pingPIDPath, "198.51.100.2")
+	t.Cleanup(stopPing)
+
+	waitForPingCount(t, pingLogPath, 5, 10*time.Second)
+
+	driftStart := epochNow()
+	driftBegin := time.Now()
+	out := answerDriftCheck(f, nil)
+	driftTook := time.Since(driftBegin)
+	driftEnd := epochNow()
+
+	require.Empty(t, out.Error)
+	assert.Equal(t, string(drift.StatusClean), out.Status)
+	assert.Equal(t, vppDriftForwardingRoutes, out.Checked)
+	assert.Zero(t, out.Drifted)
+	assert.Empty(t, out.Findings)
+
+	afterDriftCount := countPingReplies(pingLogPath)
+	waitForPingCount(t, pingLogPath, afterDriftCount+5, 5*time.Second)
+
+	linuxStart := epochNow()
+	linuxBegin := time.Now()
+	findings := linuxRouteDoctorFindings(f)
+	linuxTook := time.Since(linuxBegin)
+	linuxEnd := epochNow()
+
+	assert.Empty(t, findings)
+
+	afterLinuxCount := countPingReplies(pingLogPath)
+	waitForPingCount(t, pingLogPath, afterLinuxCount+10, 5*time.Second)
+	stopPing()
+	waitForPingSummary(t, pingLogPath, 5*time.Second)
+
+	summary := parseContainerPingLog(t, pingLogPath)
+	driftReplies, driftMaxGap, driftMaxRTT := analyzeWindowPing(summary.samples, driftStart, driftEnd)
+	linuxReplies, linuxMaxGap, linuxMaxRTT := analyzeWindowPing(summary.samples, linuxStart, linuxEnd)
+	overallMaxRTT := maxSampleRTT(summary.samples)
+
+	t.Logf("workers=0 fib-vpp drift: took=%s replies_during=%d max_gap=%s max_rtt=%s",
+		driftTook, driftReplies, driftMaxGap, driftMaxRTT)
+	t.Logf("workers=0 fib-vpp-linux-routes: took=%s replies_during=%d max_gap=%s max_rtt=%s",
+		linuxTook, linuxReplies, linuxMaxGap, linuxMaxRTT)
+	t.Logf("workers=0 overall ping: transmitted=%d received=%d max_rtt=%s",
+		summary.transmitted, summary.received, overallMaxRTT)
+
+	assert.GreaterOrEqual(t, driftTook, 100*time.Millisecond, "dump was too short to distinguish a forwarding freeze")
+	assert.GreaterOrEqual(t, linuxTook, 100*time.Millisecond, "linux-routes dump was too short to distinguish a forwarding freeze")
+	assert.Positive(t, summary.transmitted)
+	assert.Equal(t, summary.transmitted, summary.received, "packet loss occurred during workers=0 VPP dumps")
+	assert.GreaterOrEqual(t, driftReplies, 5, "workers=0 forwarding stalled during fib-vpp drift check")
+	assert.GreaterOrEqual(t, linuxReplies, 5, "workers=0 forwarding stalled during fib-vpp-linux-routes check")
+	assert.Less(t, driftMaxGap, 100*time.Millisecond, "workers=0 forwarding paused during fib-vpp drift check")
+	assert.Less(t, linuxMaxGap, 100*time.Millisecond, "workers=0 forwarding paused during fib-vpp-linux-routes check")
+	assert.Less(t, driftMaxGap, driftTook/2, "workers=0 forwarding paused across fib-vpp drift check")
+	assert.Less(t, linuxMaxGap, linuxTook/2, "workers=0 forwarding paused across fib-vpp-linux-routes check")
+	assert.Less(t, driftMaxRTT, 100*time.Millisecond, "workers=0 RTT spiked during fib-vpp drift check")
+	assert.Less(t, linuxMaxRTT, 100*time.Millisecond, "workers=0 RTT spiked during fib-vpp-linux-routes check")
+	require.NoError(t, ch.CheckCompatiblity(
+		&zeip.IPRouteV2Get{}, &zeip.IPRouteV2GetReply{}, &zeip.IPRouteV2Details{},
+	))
+}
+
+// TestVPPDriftDoesNotStallControlPlane proves live on VPP v26.06 that
+// concurrent main-thread control-plane requests (ip_route_add_del_v2 route
+// mutations and ControlPing) complete within milliseconds while a 150,000-route
+// fib-vpp drift check runs.
+//
+// VALIDATES: VPP patch 0115-fib-chunked-route-get processes each chunk on main
+// thread 0 inside ~1ms and returns EAGAIN between chunks so vl_api_clnt_process
+// interleaves control-plane messages without waiting for the whole FIB scan.
+// PREVENTS: full-table drift checks blocking route commits or API health checks
+// on VPP's main thread.
+// Red when: ip_route_v2_get is absent and ip_route_v2_dump ties up main thread 0
+// for the entire walk, starving concurrent control-plane RPCs until completion.
+func TestVPPDriftDoesNotStallControlPlane(t *testing.T) {
+	cpu := vppcomp.CPUSettings{
+		MainCore:    new(uint8(0)),
+		WorkerCores: []uint8{1},
+	}
+	inv := vppcomp.CPUInventory{Online: []uint8{0, 1}}
+	conn, vppctl, _, _, _ := startVPPDriftContainerWith(t, "2G", "256M", cpu, inv, false)
+
+	for _, cmd := range []string{
+		"create packet-generator interface pg0",
+		"set interface ip address pg0 203.0.113.1/24",
+		"set interface state pg0 up",
+		"set ip neighbor pg0 203.0.113.2 " + vppDriftPeerMAC + " static",
+	} {
+		vppctl(strings.Fields(cmd)...)
+	}
+
+	probeCh, err := conn.NewChannel()
+	require.NoError(t, err)
+	t.Cleanup(probeCh.Close)
+	probeCh.SetReplyTimeout(5 * time.Second)
+	require.NoError(t, probeCh.CheckCompatiblity(
+		&ip.IPRouteAddDelV2{}, &ip.IPRouteAddDelV2Reply{},
+		&memclnt.ControlPing{}, &memclnt.ControlPingReply{},
+	))
+
+	pg0Index := resolveVPPL3VPNSwIfIndex(t, probeCh, "pg0")
+	f := openForwardingDriftWriter(t, conn, uint32(pg0Index), vppDriftForwardingRoutes)
+
+	type driftOutcome struct {
+		out   rpc.DriftCheckOutput
+		start time.Time
+		end   time.Time
+	}
+	type probeSample struct {
+		started  time.Time
+		finished time.Time
+		rtt      time.Duration
+		mutated  bool
+	}
+
+	driftCh := make(chan driftOutcome, 1)
+	go func() {
+		start := time.Now()
+		out := answerDriftCheck(f, nil)
+		end := time.Now()
+		driftCh <- driftOutcome{out: out, start: start, end: end}
+	}()
+
+	canary := toVPPPrefix(netip.MustParsePrefix("198.18.250.1/32"))
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	var samples []probeSample
+	canaryPresent := false
+	step := 0
+	var outcome driftOutcome
+	for done := false; !done; {
+		select {
+		case outcome = <-driftCh:
+			done = true
+		case <-ticker.C:
+			step++
+			reqStart := time.Now()
+			isMutation := step%2 == 1
+			if isMutation {
+				canaryPresent = !canaryPresent
+				req := &ip.IPRouteAddDelV2{
+					IsAdd: canaryPresent,
+					Route: ip.IPRouteV2{
+						TableID: 0,
+						Src:     0,
+						Prefix:  canary,
+						NPaths:  1,
+						Paths:   []fib_types.FibPath{{Type: fib_types.FIB_API_PATH_TYPE_DROP, Weight: 1}},
+					},
+				}
+				require.NoError(t, probeCh.SendRequest(req).ReceiveReply(&ip.IPRouteAddDelV2Reply{}))
+			} else {
+				require.NoError(t, probeCh.SendRequest(&memclnt.ControlPing{}).ReceiveReply(&memclnt.ControlPingReply{}))
+			}
+			reqEnd := time.Now()
+			samples = append(samples, probeSample{
+				started:  reqStart,
+				finished: reqEnd,
+				rtt:      reqEnd.Sub(reqStart),
+				mutated:  isMutation,
+			})
+		}
+	}
+	if canaryPresent {
+		require.NoError(t, probeCh.SendRequest(&ip.IPRouteAddDelV2{
+			IsAdd: false,
+			Route: ip.IPRouteV2{TableID: 0, Src: 0, Prefix: canary},
+		}).ReceiveReply(&ip.IPRouteAddDelV2Reply{}))
+	}
+
+	require.Empty(t, outcome.out.Error)
+	assert.Equal(t, string(drift.StatusClean), outcome.out.Status)
+	assert.Equal(t, vppDriftForwardingRoutes, outcome.out.Checked)
+	assert.Zero(t, outcome.out.Drifted)
+	assert.Empty(t, outcome.out.Findings)
+
+	driftTook := outcome.end.Sub(outcome.start)
+	completedDuring := 0
+	mutationsDuring := 0
+	var maxDuringRTT time.Duration
+	for _, s := range samples {
+		if s.started.Before(outcome.start) {
+			continue
+		}
+		if s.finished.After(outcome.end) {
+			continue
+		}
+		completedDuring++
+		if s.mutated {
+			mutationsDuring++
+		}
+		if s.rtt > maxDuringRTT {
+			maxDuringRTT = s.rtt
+		}
+	}
+
+	t.Logf("control-plane during fib-vpp drift: drift_took=%s total_probes=%d completed_during=%d mutations_during=%d max_rpc_rtt=%s",
+		driftTook, len(samples), completedDuring, mutationsDuring, maxDuringRTT)
+
+	assert.GreaterOrEqual(t, driftTook, 100*time.Millisecond, "dump was too short to distinguish main-thread stall")
+	assert.GreaterOrEqual(t, completedDuring, 5, "concurrent control-plane RPCs stalled during fib-vpp drift check")
+	assert.GreaterOrEqual(t, mutationsDuring, 2, "concurrent ip_route_add_del_v2 mutations stalled during fib-vpp drift check")
+	assert.Less(t, maxDuringRTT, 100*time.Millisecond, "control-plane RPC latency spiked during fib-vpp drift check")
+	assert.Less(t, maxDuringRTT, driftTook/2, "control-plane RPC blocked across fib-vpp drift check")
+	require.NoError(t, probeCh.CheckCompatiblity(
+		&zeip.IPRouteV2Get{}, &zeip.IPRouteV2GetReply{}, &zeip.IPRouteV2Details{},
+	))
+}
+
+func openForwardingDriftWriter(t *testing.T, conn *vppcomp.Connector, pg0Index uint32, count int) *fibVPP {
+	t.Helper()
+	require.NoError(t, registerTableIface())
+	require.NoError(t, iface.LoadBackend("vpp"))
+	t.Cleanup(func() { assert.NoError(t, iface.CloseBackend()) })
+	testVPPIfaceIndices.Store("pg0", int(pg0Index))
+	t.Cleanup(func() { testVPPIfaceIndices.Delete("pg0") })
+
+	f, err := openFibVPPWriter(conn, 0, nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, f.backend.close()) })
+	require.NoError(t, f.ensureMPLSTableLocked())
+	f.replayCompleted.Store(true)
+
+	loading := time.Now()
+	changes := make([]incomingChange, 0, vppDriftFullBatch)
+	for i := range uint32(count) {
+		var octets [4]byte
+		binary.BigEndian.PutUint32(octets[:], vppDriftFullFirst+i<<(32-vppDriftFullPrefix))
+		changes = append(changes, incomingChange{
+			TableID: testMainTable, Action: routeaction.Add, Interface: "pg0",
+			Prefix:  netip.PrefixFrom(netip.AddrFrom4(octets), vppDriftFullPrefix),
+			NextHop: netip.MustParseAddr("203.0.113.2"),
+		})
+		if len(changes) < vppDriftFullBatch {
+			continue
+		}
+		f.processEvent(makeBatch(changes...))
+		require.Empty(t, f.routeFailures, "VPP did not take a route")
+		changes = changes[:0]
+	}
+	require.Empty(t, changes)
+	t.Logf("installed %d routes in %s", count, time.Since(loading))
+	return f
 }
 
 func installLinuxSourceRoutes(t *testing.T, ch api.Channel, srcID uint8, swIfIndex uint32, count int) {

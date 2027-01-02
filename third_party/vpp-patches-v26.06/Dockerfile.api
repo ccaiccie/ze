@@ -31,6 +31,12 @@ RUN cat /patches/ze/*.patch | patch --batch --forward --fuzz=0 -p1 \
     && python3 src/tools/vppapigen/vppapigen.py --includedir src --outputdir /api-headers \
        --input src/vnet/ip/ip_types.api --output /api/ip_types.api.json JSON \
     && python3 src/tools/vppapigen/vppapigen.py --includedir src --outputdir /api-headers \
+       --input src/vnet/fib/fib_types.api --output /api/fib_types.api.json JSON \
+    && python3 src/tools/vppapigen/vppapigen.py --includedir src --outputdir /api-headers \
+       --input src/vnet/mfib/mfib_types.api --output /api/mfib_types.api.json JSON \
+    && python3 src/tools/vppapigen/vppapigen.py --includedir src --outputdir /api-headers \
+       --input src/vnet/ip/ip.api --output /api/ip.api.json JSON \
+    && python3 src/tools/vppapigen/vppapigen.py --includedir src --outputdir /api-headers \
        --input src/vlibmemory/memclnt.api --output /api/memclnt.api.json JSON
 FROM ubuntu:24.04
 COPY --from=api /api /api

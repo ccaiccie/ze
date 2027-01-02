@@ -49,10 +49,10 @@ func TestVPPAPIGenerationPublishesFeatureBindings(t *testing.T) {
 			t.Fatalf("unowned Feature output: %s", path)
 		}
 	}
-	if len(report.Files) != 6 {
+	if len(report.Files) != 7 {
 		t.Fatalf("published files = %v", report.Files)
 	}
-	if !slices.Equal(docker.inputs, []string{"/api/pppoe.api.json", "/api/feature.api.json", "/api/memclnt.api.json", "/api/interface_types.api.json", "/api/ethernet_types.api.json", "/api/ip_types.api.json"}) {
+	if !slices.Equal(docker.inputs, []string{"/api/pppoe.api.json", "/api/feature.api.json", "/api/memclnt.api.json", "/api/ip.api.json", "/api/interface_types.api.json", "/api/ethernet_types.api.json", "/api/ip_types.api.json", "/api/fib_types.api.json", "/api/mfib_types.api.json"}) {
 		t.Fatalf("JSON inputs = %v", docker.inputs)
 	}
 	if process.sourceVersion != "fixture-commit-pppoe-patched\n" {
@@ -274,12 +274,28 @@ func TestVPPAPIGenerationPublishesMemclntBindings(t *testing.T) {
 	if err := apiCheckPackageSchema("other", parsed); err == nil {
 		t.Fatal("a package with no schema check was accepted")
 	}
+	noIPGet, err := parser.ParseFile(token.NewFileSet(), "ip.ba.go", strings.ReplaceAll(apiIPFixture(), "Cursor uint32; Src", "Missing uint32; Src"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apiCheckPackageSchema("ip", noIPGet); err == nil {
+		t.Fatal("incomplete ip schema accepted")
+	}
 }
 
 func apiMemclntFixture() string {
 	return apiGeneratedHeader + "\npackage memclnt\n" +
 		"type ControlPing struct{}\n" +
 		"type ControlPingReply struct { Retval int32; ClientIndex uint32; VpePID uint32 }\n"
+}
+
+func apiIPFixture() string {
+	return apiGeneratedHeader + "\npackage ip\n" +
+		"type IPTable struct { TableID uint32; IsIP6 bool; Name string }\n" +
+		"type IPRouteV2 struct { TableID uint32 }\n" +
+		"type IPRouteV2Get struct { Cursor uint32; Src uint8; AllTables bool; Table IPTable }\n" +
+		"type IPRouteV2GetReply struct { Retval int32; Cursor uint32 }\n" +
+		"type IPRouteV2Details struct { Route IPRouteV2 }\n"
 }
 
 func apiFeatureFixture() string {

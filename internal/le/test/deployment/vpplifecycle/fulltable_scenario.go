@@ -199,9 +199,9 @@ func runSystemdFullTableDump(ctx context.Context, p *systemdGuestPool) (Scenario
 		return ScenarioReport{Scenario: ScenarioFullTableDump, Error: err.Error()}, err
 	}
 	msg, ok := traceContainsRouteDump(traceOut)
-	// refuse-by-default: guards runFullTableDumpScenario -- missing ip_route_v2_dump is recorded as failed check route-dump-api-recorded in ScenarioReport rather than an abortive error
+	// refuse-by-default: guards runFullTableDumpScenario -- missing ip_route_v2_get/ip_route_v2_dump is recorded as failed check route-dump-api-recorded in ScenarioReport rather than an abortive error
 	if !ok {
-		checks = append(checks, failCheck("route-dump-api-recorded", "expected ip_route_v2_dump in VPP API trace during restart", traceOut))
+		checks = append(checks, failCheck("route-dump-api-recorded", "expected ip_route_v2_get or ip_route_v2_dump in VPP API trace during restart", traceOut))
 		return finishScenario(ScenarioFullTableDump, checks, ""), nil
 	}
 	checks = append(checks, passCheck("route-dump-api-recorded", "recorded "+msg+" in VPP API trace during markStale"))

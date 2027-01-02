@@ -45,6 +45,8 @@ func TestOneVPPPin(t *testing.T) {
 		"VPP:              26.06-release", "25.10")
 	assertBindingHeaders(t, filepath.Join(root, filepath.FromSlash(apiOutputRoot)),
 		pinnedVPPCommit+"-pppoe-patched", "25.10")
+	assertBindingHeaders(t, filepath.Join(root, filepath.FromSlash(apiVPPOutputRoot)),
+		pinnedVPPCommit+"-pppoe-patched", "25.10")
 	assertLinuxCPReferencePin(t, filepath.Join(root, "third_party", "vpp-linux-cp", "README.md"))
 }
 

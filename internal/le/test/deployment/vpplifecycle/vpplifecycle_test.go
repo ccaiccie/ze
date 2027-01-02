@@ -127,6 +127,10 @@ func TestAPITraceContainsRouteDump(t *testing.T) {
 	if bad, ok := traceContainsRouteDump(badIP); !ok || bad != "ip_route_v2_dump" {
 		t.Fatalf("badIP got (%q, %v), want (ip_route_v2_dump, true)", bad, ok)
 	}
+	badChunk := "control_ping\nip_route_v2_get\nip_route_add_del_v2\n"
+	if bad, ok := traceContainsRouteDump(badChunk); !ok || bad != "ip_route_v2_get" {
+		t.Fatalf("badChunk got (%q, %v), want (ip_route_v2_get, true)", bad, ok)
+	}
 	badMPLS := "control_ping\nmpls_route_dump\n"
 	if bad, ok := traceContainsRouteDump(badMPLS); !ok || bad != "mpls_route_dump" {
 		t.Fatalf("badMPLS got (%q, %v), want (mpls_route_dump, true)", bad, ok)

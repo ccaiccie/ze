@@ -37,7 +37,7 @@ const zeModule = "github.com/ze-software/ze/"
 // itself. GoVPP's vendored bindings carry a `// source:` line that says whether
 // VPP's core or a plugin serves the API; Ze's own carry none, so one that is
 // absent here is judged as a plugin's.
-var coreAPIsWithoutSource = map[string]bool{"feature": true, "memclnt": true}
+var coreAPIsWithoutSource = map[string]bool{"feature": true, "ip": true, "memclnt": true}
 
 // componentPluginFiles names the plugin of an API whose plugin file does not
 // carry the API's name, for the plugins the vpp block itself switches on. Every

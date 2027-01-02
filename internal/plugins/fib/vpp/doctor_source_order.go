@@ -11,6 +11,7 @@
 package fibvpp
 
 import (
+	"context"
 	"errors"
 	"slices"
 
@@ -191,7 +192,7 @@ func (f *fibVPP) linuxRoutesHidingOurs() ([]hidingRoute, error) {
 		return nil, nil
 	}
 	var hiding []hidingRoute
-	err = dumpSourceRoutes(f.routes.ch, linux.ID, func(at ipRouteKey, route *ip.IPRouteV2) {
+	err = dumpSourceRoutesFrom(context.Background(), f.routes.ch, f.routes.openStream, f.routes.lost, linux.ID, func(at ipRouteKey, route *ip.IPRouteV2) {
 		// VPP answers with the best source of the prefix. Another one, such as
 		// its interface route for a connected prefix, hides both routes.
 		if route.Src != linux.ID {

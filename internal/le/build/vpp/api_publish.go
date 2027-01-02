@@ -21,26 +21,49 @@ const (
 
 	apiMsgFeatureEnableDisable = "FeatureEnableDisable"
 	apiMsgFeatureIsEnabled     = "FeatureIsEnabled"
+	apiMsgIPRouteV2Get         = "IPRouteV2Get"
 
 	apiFieldSwIfIndex = "SwIfIndex"
+	apiFieldRetval    = "Retval"
 
 	apiTypeString = "string"
 	apiTypeInt32  = "int32"
+	apiTypeBool   = "bool"
 )
 
+type apiTarget struct {
+	outputRoot  string
+	packageName string
+	pass        apiPass
+}
+
+func apiTargets() []apiTarget {
+	passes := apiPasses()
+	targets := make([]apiTarget, 0, len(apiPackageNames())*len(passes)+len(apiVPPPackageNames()))
+	for _, packageName := range apiPackageNames() {
+		for _, pass := range passes {
+			targets = append(targets, apiTarget{outputRoot: apiOutputRoot, packageName: packageName, pass: pass})
+		}
+	}
+	for _, packageName := range apiVPPPackageNames() {
+		targets = append(targets, apiTarget{outputRoot: apiVPPOutputRoot, packageName: packageName, pass: passes[0]})
+	}
+	return targets
+}
+
 // apiCheckOutput refuses symlink ancestors and files another producer owns.
-// It checks the fixed six outputs only. Other package files are preserved.
+// It checks the bounded generated outputs only. Other package files are preserved.
 func apiCheckOutput(root string) error {
-	for _, name := range apiPackageNames() {
-		if err := apiCheckPackageOutput(root, name); err != nil {
+	for _, target := range apiTargets() {
+		if err := apiCheckPackageFile(root, target.outputRoot, target.packageName, target.packageName+target.pass.suffix); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func apiCheckPackageOutput(root, name string) error {
-	output := filepath.Join(apiOutputRoot, name)
+func apiCheckPackageFile(root, outputRoot, packageName, fileName string) error {
+	output := filepath.Join(outputRoot, packageName)
 	current := root
 	for part := range strings.SplitSeq(filepath.ToSlash(output), "/") {
 		current = filepath.Join(current, part)
@@ -58,25 +81,23 @@ func apiCheckPackageOutput(root, name string) error {
 			return fmt.Errorf("the generated API directory is not a directory: %s", current)
 		}
 	}
-	for _, name := range apiPackageFiles(name) {
-		path := filepath.Join(root, output, name)
-		info, err := os.Lstat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("the generated API output is not a regular file: %s", path)
-		}
-		data, err := os.ReadFile(path) //nolint:gosec // G304: path joins checkout root with fixed generated package names after Lstat refused symlinks and non-regular files.
-		if err != nil {
-			return err
-		}
-		if !bytes.HasPrefix(data, []byte(apiGeneratedHeader+"\n")) {
-			return fmt.Errorf("the API generator does not own %s. Preserve that file before generating bindings", path)
-		}
+	path := filepath.Join(root, output, fileName)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("the generated API output is not a regular file: %s", path)
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // G304: path joins checkout root with fixed generated package names after Lstat refused symlinks and non-regular files.
+	if err != nil {
+		return err
+	}
+	if !bytes.HasPrefix(data, []byte(apiGeneratedHeader+"\n")) {
+		return fmt.Errorf("the API generator does not own %s. Preserve that file before generating bindings", path)
 	}
 	return nil
 }
@@ -85,42 +106,41 @@ func apiCheckPackageOutput(root, name string) error {
 // one directory per apiPass, each file from the run whose import prefix is
 // right for it.
 func apiPublish(root, source string) ([]string, error) {
-	// All six inputs, their imports and the three schemas are checked before
+	// All inputs, their imports and the schemas are checked before
 	// any canonical output changes. A malformed later package cannot replace
 	// an earlier one.
 	type publication struct {
 		path string
 		data []byte
 	}
-	outputs := make([]publication, 0, len(apiPasses())*len(apiPackageNames()))
-	for _, packageName := range apiPackageNames() {
-		for _, pass := range apiPasses() {
-			name := packageName + pass.suffix
-			path := filepath.Join(source, pass.name, packageName, name)
-			content, err := os.ReadFile(path) //nolint:gosec // G304: source is our private generation temp directory and pass, package and file names are fixed literals.
-			if err != nil {
-				return nil, err
-			}
-			parsed, err := parser.ParseFile(token.NewFileSet(), path, content, parser.ParseComments)
-			if err != nil {
-				return nil, err
-			}
-			if parsed.Name.Name != packageName {
-				return nil, fmt.Errorf("the API generator produced package %s instead of %s", parsed.Name.Name, packageName)
-			}
-			if !bytes.HasPrefix(content, []byte(apiGeneratedHeader+"\n")) {
-				return nil, fmt.Errorf("the API generator produced an unowned file: %s", name)
-			}
-			if err := apiCheckImports(name, parsed); err != nil {
-				return nil, err
-			}
-			if name == packageName+".ba.go" {
-				if err := apiCheckPackageSchema(packageName, parsed); err != nil {
-					return nil, err
-				}
-			}
-			outputs = append(outputs, publication{path: filepath.Join(apiOutputRoot, packageName, name), data: content})
+	targets := apiTargets()
+	outputs := make([]publication, 0, len(targets))
+	for _, target := range targets {
+		name := target.packageName + target.pass.suffix
+		path := filepath.Join(source, target.pass.name, target.packageName, name)
+		content, err := os.ReadFile(path) //nolint:gosec // G304: source is our private generation temp directory and pass, package and file names are fixed literals.
+		if err != nil {
+			return nil, err
 		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), path, content, parser.ParseComments)
+		if err != nil {
+			return nil, err
+		}
+		if parsed.Name.Name != target.packageName {
+			return nil, fmt.Errorf("the API generator produced package %s instead of %s", parsed.Name.Name, target.packageName)
+		}
+		if !bytes.HasPrefix(content, []byte(apiGeneratedHeader+"\n")) {
+			return nil, fmt.Errorf("the API generator produced an unowned file: %s", name)
+		}
+		if err := apiCheckImports(name, parsed); err != nil {
+			return nil, err
+		}
+		if name == target.packageName+".ba.go" {
+			if err := apiCheckPackageSchema(target.packageName, parsed); err != nil {
+				return nil, err
+			}
+		}
+		outputs = append(outputs, publication{path: filepath.Join(target.outputRoot, target.packageName, name), data: content})
 	}
 	if err := apiCheckOutput(root); err != nil {
 		return nil, err
@@ -137,14 +157,6 @@ func apiPublish(root, source string) ([]string, error) {
 		files = append(files, filepath.ToSlash(output.path))
 	}
 	return files, nil
-}
-
-func apiPackageFiles(name string) []string {
-	files := make([]string, 0, len(apiPasses()))
-	for _, pass := range apiPasses() {
-		files = append(files, name+pass.suffix)
-	}
-	return files
 }
 
 // apiCheckImports refuses a generated file whose binapi import resolves in
@@ -189,8 +201,29 @@ func apiCheckPackageSchema(packageName string, file *ast.File) error {
 		return apiCheckFeatureSchema(file)
 	case "memclnt":
 		return apiCheckMemclntSchema(file)
+	case "ip":
+		return apiCheckIPSchema(file)
 	}
 	return fmt.Errorf("the generated API package %s has no schema check. Add one before publishing it", packageName)
+}
+
+func apiCheckIPSchema(file *ast.File) error {
+	fields := apiSchemaFields(file)
+	for _, required := range []struct{ message, field, kind string }{
+		{apiMsgIPRouteV2Get, "Cursor", "uint32"},
+		{apiMsgIPRouteV2Get, "Src", "uint8"},
+		{apiMsgIPRouteV2Get, "AllTables", apiTypeBool},
+		{apiMsgIPRouteV2Get, "Table", "IPTable"},
+		{"IPRouteV2GetReply", apiFieldRetval, apiTypeInt32},
+		{"IPRouteV2GetReply", "Cursor", "uint32"},
+		{"IPRouteV2Details", "Route", "IPRouteV2"},
+	} {
+		if apiFieldType(fields[required.message][required.field]) != required.kind {
+			return fmt.Errorf("the generated ip API lacks %s.%s with type %s. Regenerate from the pinned VPP source",
+				required.message, required.field, required.kind)
+		}
+	}
+	return nil
 }
 
 func apiCheckSchema(file *ast.File) error {
@@ -214,15 +247,15 @@ func apiCheckFeatureSchema(file *ast.File) error {
 	fields := apiSchemaFields(file)
 	for _, required := range []struct{ message, field, kind string }{
 		{apiMsgFeatureEnableDisable, apiFieldSwIfIndex, "interface_types.InterfaceIndex"},
-		{apiMsgFeatureEnableDisable, "Enable", "bool"},
+		{apiMsgFeatureEnableDisable, "Enable", apiTypeBool},
 		{apiMsgFeatureEnableDisable, "ArcName", apiTypeString},
 		{apiMsgFeatureEnableDisable, "FeatureName", apiTypeString},
-		{"FeatureEnableDisableReply", "Retval", apiTypeInt32},
+		{"FeatureEnableDisableReply", apiFieldRetval, apiTypeInt32},
 		{apiMsgFeatureIsEnabled, apiFieldSwIfIndex, "interface_types.InterfaceIndex"},
 		{apiMsgFeatureIsEnabled, "ArcName", apiTypeString},
 		{apiMsgFeatureIsEnabled, "FeatureName", apiTypeString},
-		{"FeatureIsEnabledReply", "Retval", apiTypeInt32},
-		{"FeatureIsEnabledReply", "IsEnabled", "bool"},
+		{"FeatureIsEnabledReply", apiFieldRetval, apiTypeInt32},
+		{"FeatureIsEnabledReply", "IsEnabled", apiTypeBool},
 	} {
 		if apiFieldType(fields[required.message][required.field]) != required.kind {
 			return fmt.Errorf("the generated Feature API lacks %s.%s with type %s. Regenerate from the pinned VPP source", required.message, required.field, required.kind)
@@ -238,7 +271,7 @@ func apiCheckMemclntSchema(file *ast.File) error {
 	if fields["ControlPing"] == nil {
 		return errors.New("the generated memclnt API lacks ControlPing. Regenerate from the pinned VPP source")
 	}
-	if apiFieldType(fields["ControlPingReply"]["Retval"]) != apiTypeInt32 {
+	if apiFieldType(fields["ControlPingReply"][apiFieldRetval]) != apiTypeInt32 {
 		return errors.New("the generated memclnt API lacks ControlPingReply.Retval with type int32. Regenerate from the pinned VPP source")
 	}
 	return nil

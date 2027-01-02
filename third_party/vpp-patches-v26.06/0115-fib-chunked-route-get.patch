@@ -1,0 +1,248 @@
+From: Ze contributors
+Subject: [PATCH] fib, ip: add chunked MP-safe ip_route_v2_get API
+
+Type: fix
+
+After marking read-only FIB dumps MP-safe (0114), worker threads keep
+forwarding during a dump, yet two main-thread stalls remain on large
+routing tables (~1M routes, ~4.5s per dump):
+
+1. On single-threaded VPP (workers 0), main thread 0 is also the packet
+   forwarding thread, so a synchronous multi-second ip_route_v2_dump
+   freezes packet forwarding for the whole dump.
+2. On multi-worker VPP, binary API handlers run serialized on main thread
+   0 while vl_api_clnt_process processes one request at a time, so a
+   synchronous ip_route_v2_dump stalls concurrent ip_route_add_del_v2
+   mutations, VRF teardown commits, linux-nl sync, and ControlPing for the
+   whole dump.
+
+Add a new stateless, cursor-paginated binary API RPC `ip_route_v2_get`
+(returning `ip_route_v2_get_reply` and streaming existing
+`ip_route_v2_details`), keeping `ip_route_v2_dump` and
+`ip_route_v2_details` unchanged for full CRC compatibility. Each call
+scans `fib_entry_pool` from `cursor` in bounded ~1ms / 512-route chunks,
+returns `VNET_API_ERROR_EAGAIN` with the next `cursor` while more entries
+remain (or 0 with `~0` when complete), holds no server-side state across
+chunks, supports querying either a single table or all IPv4/IPv6 tables
+in one linear pass (`all_tables`), and marks both `ip_route_v2_get` and
+`ip_route_v2_get_reply` MP-safe.
+
+This change is released under the Apache License, Version 2.0, the licence
+of the VPP code it modifies (LICENSE in this directory).
+
+Upstream: https://github.com/FDio/vpp at c3200b88dc46bd380f00a49ca3392a102cc1980b
+(tag v26.06).
+
+diff --git a/src/vnet/fib/fib_entry.c b/src/vnet/fib/fib_entry.c
+--- a/src/vnet/fib/fib_entry.c
++++ b/src/vnet/fib/fib_entry.c
+@@ -1824,6 +1824,24 @@
+     return (pool_elts(fib_entry_pool));
+ }
+ 
++fib_node_index_t
++fib_entry_pool_at_or_next (u32 cursor)
++{
++    if (cursor >= pool_len(fib_entry_pool))
++        return (FIB_NODE_INDEX_INVALID);
++    if (!pool_is_free_index(fib_entry_pool, cursor))
++        return (cursor);
++    return (pool_next_index(fib_entry_pool, cursor));
++}
++
++fib_node_index_t
++fib_entry_pool_next (u32 cursor)
++{
++    if (cursor >= pool_len(fib_entry_pool))
++        return (FIB_NODE_INDEX_INVALID);
++    return (pool_next_index(fib_entry_pool, cursor));
++}
++
+ void
+ fib_table_assert_empty (const fib_table_t *fib_table)
+ {
+diff --git a/src/vnet/fib/fib_entry.h b/src/vnet/fib/fib_entry.h
+--- a/src/vnet/fib/fib_entry.h
++++ b/src/vnet/fib/fib_entry.h
+@@ -484,5 +484,7 @@
+  * for testing purposes.
+  */
+ extern u32 fib_entry_pool_size(void);
++extern fib_node_index_t fib_entry_pool_at_or_next(u32 cursor);
++extern fib_node_index_t fib_entry_pool_next(u32 cursor);
+ 
+ #endif
+diff --git a/src/vnet/ip/ip.api b/src/vnet/ip/ip.api
+--- a/src/vnet/ip/ip.api
++++ b/src/vnet/ip/ip.api
+@@ -278,6 +278,36 @@
+   option in_progress;
+   u32 context;
+   vl_api_ip_route_v2_t route;
++};
++
++/** \brief Get IP routes in time-sliced chunks with a cursor
++    @param client_index - opaque cookie to identify the sender
++    @param context - sender context, to match reply w/ request
++    @param cursor - pool index cursor to start from (0 on first call)
++    @param src - FIB source filter; 0 returns all sources
++    @param all_tables - true to return routes from all IPv4 and IPv6 tables
++    @param table - table filter when all_tables is false (table_id and is_ip6)
++*/
++define ip_route_v2_get
++{
++  option in_progress;
++  u32 client_index;
++  u32 context;
++  u32 cursor;
++  u8 src;
++  bool all_tables;
++  vl_api_ip_table_t table;
++};
++define ip_route_v2_get_reply
++{
++  option in_progress;
++  u32 context;
++  i32 retval;
++  u32 cursor;
++};
++service {
++  rpc ip_route_v2_get returns ip_route_v2_get_reply
++    stream ip_route_v2_details;
+ };
+ 
+ /** \brief Lookup IP route from a table
+diff --git a/src/vnet/ip/ip_api.c b/src/vnet/ip/ip_api.c
+--- a/src/vnet/ip/ip_api.c
++++ b/src/vnet/ip/ip_api.c
+@@ -304,6 +304,98 @@
+   vec_free (ctx.feis);
+ }
+ 
++#define IP_ROUTE_V2_GET_MAX_PER_CHUNK 512
++#define IP_ROUTE_V2_GET_TIME_CHECK_MASK 63
++
++static u8
++ip_api_fib_index_valid (fib_protocol_t proto, u32 fib_index)
++{
++  if (proto == FIB_PROTOCOL_IP4)
++    return (fib_index < pool_len (ip4_main.fibs) &&
++	    !pool_is_free_index (ip4_main.fibs, fib_index));
++  if (proto == FIB_PROTOCOL_IP6)
++    return (fib_index < pool_len (ip6_main.fibs) &&
++	    !pool_is_free_index (ip6_main.fibs, fib_index));
++  return (0);
++}
++
++static void
++vl_api_ip_route_v2_get_t_handler (vl_api_ip_route_v2_get_t *mp)
++{
++  vpe_api_main_t *am = &vpe_api_main;
++  vl_api_ip_route_v2_get_reply_t *rmp;
++  vl_api_registration_t *reg;
++  vlib_main_t *vm = vlib_get_main ();
++  f64 start = vlib_time_now (vm);
++  fib_protocol_t target_proto = FIB_PROTOCOL_IP4;
++  u32 target_fib_index = INDEX_INVALID;
++  u32 cursor = FIB_NODE_INDEX_INVALID;
++  fib_source_t src = mp->src;
++  u32 sent = 0;
++  u32 scanned = 0;
++  int rv = 0;
++
++  reg = vl_api_client_index_to_registration (mp->client_index);
++  if (!reg)
++    return;
++
++  if (!mp->all_tables)
++    {
++      target_proto = (mp->table.is_ip6 ? FIB_PROTOCOL_IP6 : FIB_PROTOCOL_IP4);
++      target_fib_index = fib_table_find (target_proto, ntohl (mp->table.table_id));
++      if (INDEX_INVALID == target_fib_index)
++	{
++	  rv = VNET_API_ERROR_NO_SUCH_FIB;
++	  goto reply;
++	}
++    }
++
++  cursor = fib_entry_pool_at_or_next (clib_net_to_host_u32 (mp->cursor));
++  while (cursor != FIB_NODE_INDEX_INVALID)
++    {
++      const fib_prefix_t *pfx = fib_entry_get_prefix (cursor);
++      u32 fib_index = fib_entry_get_fib_index (cursor);
++      int matched = 0;
++      int want_proto;
++
++      if (mp->all_tables)
++	want_proto = (pfx->fp_proto == FIB_PROTOCOL_IP4 ||
++		      pfx->fp_proto == FIB_PROTOCOL_IP6);
++      else
++	want_proto = (pfx->fp_proto == target_proto &&
++		      fib_index == target_fib_index);
++
++      if (want_proto && ip_api_fib_index_valid (pfx->fp_proto, fib_index))
++	{
++	  fib_source_t best_src = fib_entry_get_best_source (cursor);
++	  if (best_src != FIB_SOURCE_INVALID &&
++	      (src == 0 || src == best_src) &&
++	      fib_table_lookup_exact_match (fib_index, pfx) == cursor)
++	    {
++	      send_ip_route_v2_details (am, reg, mp->context, cursor);
++	      sent++;
++	      matched = 1;
++	    }
++	}
++
++      cursor = fib_entry_pool_next (cursor);
++      scanned++;
++
++      if (cursor != FIB_NODE_INDEX_INVALID &&
++	  (sent >= IP_ROUTE_V2_GET_MAX_PER_CHUNK ||
++	   ((matched || (scanned & IP_ROUTE_V2_GET_TIME_CHECK_MASK) == 0) &&
++	    vl_api_process_may_suspend (vm, reg, start))))
++	{
++	  rv = VNET_API_ERROR_EAGAIN;
++	  break;
++	}
++    }
++
++reply:
++  REPLY_MACRO2 (VL_API_IP_ROUTE_V2_GET_REPLY,
++		({ rmp->cursor = clib_host_to_net_u32 (cursor); }));
++}
++
+ static void
+ send_ip_mtable_details (vl_api_registration_t * reg,
+ 			u32 context, const mfib_table_t * mfib_table)
+@@ -2173,6 +2265,10 @@
+ 			      1);
+   vl_api_set_msg_thread_safe (
+     am, REPLY_MSG_ID_BASE + VL_API_IP_ROUTE_LOOKUP_V2, 1);
++  vl_api_set_msg_thread_safe (am, REPLY_MSG_ID_BASE + VL_API_IP_ROUTE_V2_GET,
++			      1);
++  vl_api_set_msg_thread_safe (
++    am, REPLY_MSG_ID_BASE + VL_API_IP_ROUTE_V2_GET_REPLY, 1);
+ 
+   return 0;
+ }
+diff --git a/src/vnet/ip/ip_test.c b/src/vnet/ip/ip_test.c
+--- a/src/vnet/ip/ip_test.c
++++ b/src/vnet/ip/ip_test.c
+@@ -1502,6 +1502,17 @@
+ }
+ 
+ static int
++api_ip_route_v2_get (vat_main_t *vat)
++{
++  return -1;
++}
++
++static void
++vl_api_ip_route_v2_get_reply_t_handler (vl_api_ip_route_v2_get_reply_t *mp)
++{
++}
++
++static int
+ api_ip_route_dump (vat_main_t *vam)
+ {
+   unformat_input_t *input = vam->input;

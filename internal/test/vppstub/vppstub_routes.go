@@ -22,6 +22,8 @@ import (
 	"go.fd.io/govpp/binapi/ip"
 	"go.fd.io/govpp/binapi/ip_neighbor"
 	"go.fd.io/govpp/binapi/ip_types"
+
+	zeip "github.com/ze-software/ze/internal/component/vpp/binapi/ip"
 )
 
 const (
@@ -499,6 +501,39 @@ func (state *vppStubState) serveRouteOrNeighborDump(
 			}
 		}
 		return nil
+	case "ip_route_v2_get":
+		var request zeip.IPRouteV2Get
+		if len(body) < request.Size() {
+			return fmt.Errorf("short ip_route_v2_get body: %d", len(body))
+		}
+		if err := request.Unmarshal(body); err != nil {
+			return err
+		}
+		var rows []ip.IPRouteV2
+		if request.AllTables {
+			rows = state.routes.snapshotV2All(request.Src)
+		} else {
+			table := ip.IPTable{TableID: request.Table.TableID, IsIP6: request.Table.IsIP6, Name: request.Table.Name}
+			rows = state.routes.snapshotV2(table, request.Src)
+		}
+		if err := state.writeLog(name, contextID, map[string]any{
+			vppStubFieldCursor:  request.Cursor,
+			"all_tables":        request.AllTables,
+			vppStubFieldTableID: request.Table.TableID,
+			vppStubFieldIsIP6:   request.Table.IsIP6,
+			"src":               request.Src,
+			vppStubFieldCount:   len(rows),
+		}); err != nil {
+			return err
+		}
+		for i := range rows {
+			details := ip.IPRouteV2Details{Route: rows[i]}
+			if err := state.writeDumpReply(writer, "ip_route_v2_details", contextID, &details); err != nil {
+				return err
+			}
+		}
+		reply := zeip.IPRouteV2GetReply{Cursor: ^uint32(0)}
+		return state.writeDumpReply(writer, "ip_route_v2_get_reply", contextID, &reply)
 	case "ip_neighbor_dump":
 		var request ip_neighbor.IPNeighborDump
 		if len(body) < request.Size() {
@@ -535,6 +570,24 @@ func (table *vppStubRouteTable) snapshotV2(want ip.IPTable, src uint8) []ip.IPRo
 		if (route.Prefix.Address.Af == ip_types.ADDRESS_IP6) != want.IsIP6 {
 			continue
 		}
+		if src != 0 {
+			if route.Src != src {
+				continue
+			}
+		}
+		cloned := route
+		cloned.Paths = slices.Clone(route.Paths)
+		out = append(out, cloned)
+	}
+	return out
+}
+
+func (table *vppStubRouteTable) snapshotV2All(src uint8) []ip.IPRouteV2 {
+	table.mu.Lock()
+	defer table.mu.Unlock()
+	out := make([]ip.IPRouteV2, 0)
+	for _, key := range table.routeOrder {
+		route := table.routes[key]
 		if src != 0 {
 			if route.Src != src {
 				continue

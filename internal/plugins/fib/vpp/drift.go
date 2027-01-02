@@ -6,10 +6,11 @@
 //
 // The check reads the routes of Ze's FIB source in every IP table, and MPLS
 // table 0, and compares them with what VPP acknowledged. It changes nothing in
-// VPP. On Ze's patched VPP (0114-fib-mp-safe-route-dumps), these read-only
-// dumps run MP-safe without taking the worker barrier, so VPP worker threads
-// keep forwarding packets uninterrupted. Single-threaded VPP (workers 0) still
-// shares thread 0 with the API handler.
+// VPP. On Ze's patched VPP (0114-fib-mp-safe-route-dumps and
+// 0115-fib-chunked-route-get), these reads run MP-safe without acquiring the
+// worker barrier and use cursor-paginated ~1ms chunks (`ip_route_v2_get`) so
+// neither worker forwarding, single-threaded forwarding (`workers 0`), nor
+// concurrent main-thread control-plane operations stall across large tables.
 //
 // SRv6 steering is not under Ze's source, so it is neither checked nor taken for
 // an unknown route.
@@ -143,7 +144,7 @@ func (f *fibVPP) checkDriftWhile(ctx context.Context) rpc.DriftCheckOutput {
 
 	found := driftFindings{}
 	reader := checkChannel{Channel: ch, stopped: ctx.Err}
-	checked, settled, err := f.compareWithVPP(reader, &found)
+	checked, settled, err := f.compareWithVPP(ctx, reader, &found)
 	var named []rpc.DriftFinding
 	if err == nil {
 		named, err = found.named(reader)
@@ -224,10 +225,10 @@ func (f *fibVPP) beginDriftCheck() string {
 // is judged as it arrives. Nothing here waits for the writer's lock or sends a
 // request during a dump: GoVPP drops a reply that is not read within 100 ms, and a
 // dropped one would look like a missing route.
-func (f *fibVPP) compareWithVPP(ch api.Channel, found *driftFindings) (checked int, settled bool, err error) {
+func (f *fibVPP) compareWithVPP(ctx context.Context, ch api.Channel, found *driftFindings) (checked int, settled bool, err error) {
 	routes := f.routes
 	scratch := make([]byte, 0, 256)
-	err = dumpSourceRoutes(ch, routes.id, func(key ipRouteKey, route *ip.IPRouteV2) {
+	err = dumpSourceRoutesFrom(ctx, ch, routes.openStream, routes.lost, routes.id, func(key ipRouteKey, route *ip.IPRouteV2) {
 		// VPP gives the paths of the source it prefers for the prefix, and those of
 		// another one say nothing about Ze's. The route then counts as not listed,
 		// and hiddenRoute finds the other source.

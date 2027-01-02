@@ -14,28 +14,33 @@ import (
 )
 
 const (
-	apiOutputRoot = "internal/component/l2tp/pppoe/dataplane/vpp/binapi"
-	apiOutput     = apiOutputRoot + "/pppoe"
-	apiGenerator  = "go.fd.io/govpp/cmd/binapi-generator@v0.13.0"
-	apiImageName  = "ze-vpp-pppoe-api"
+	apiOutputRoot    = "internal/component/l2tp/pppoe/dataplane/vpp/binapi"
+	apiOutput        = apiOutputRoot + "/pppoe"
+	apiVPPOutputRoot = "internal/component/vpp/binapi"
+	apiGenerator     = "go.fd.io/govpp/cmd/binapi-generator@v0.13.0"
+	apiImageName     = "ze-vpp-pppoe-api"
 	// apiGoVPPImports is GoVPP's binapi tree. Its shared types packages
-	// (interface_types, ethernet_types, ip_types) are the ones Ze's messages
-	// use, so a PPPoE message and GoVPP's own interface or ip messages carry
-	// one InterfaceIndex type.
+	// (interface_types, ethernet_types, ip_types, fib_types, mfib_types) are
+	// the ones Ze's messages use, so Ze's messages and GoVPP's own interface
+	// or ip messages share types.
 	apiGoVPPImports = "go.fd.io/govpp/binapi"
 	// apiZeImports is Ze's binapi tree: the import path of apiOutputRoot.
 	apiZeImports = "github.com/ze-software/ze/" + apiOutputRoot
 )
 
-// apiPackageNames is the bounded publication set: Ze's binapi tree. JSON
-// dependencies are read separately; they remain GoVPP imports rather than
-// additional Ze outputs. memclnt is published because GoVPP's Stream.RecvMsg
-// resolves a reply only in the binapi tree of the last message sent
-// (Connection.GetMessagePath, LookupByID): a dump of a PPPoE request MUST end
-// with the control ping of Ze's own tree, never GoVPP's, or its details
-// replies are unknown. That holds for the hand-written dump in the PPPoE
-// backend and for every dump helper the generator writes (apiPasses).
+// apiPackageNames is the bounded publication set for Ze's PPPoE binapi tree.
+// JSON dependencies remain GoVPP imports rather than additional Ze outputs.
+// memclnt is published because GoVPP's Stream.RecvMsg resolves a reply only
+// in the binapi tree of the last message sent (Connection.GetMessagePath,
+// LookupByID): a dump of a PPPoE request MUST end with the control ping of
+// Ze's own tree, never GoVPP's, or its details replies are unknown. That holds
+// for the hand-written dump in the PPPoE backend and for every dump helper the
+// generator writes (apiPasses).
 func apiPackageNames() []string { return []string{"pppoe", "feature", "memclnt"} }
+
+// apiVPPPackageNames is the bounded publication set for Ze's core VPP binapi
+// tree (messages only; stream RPCs terminate directly on their own reply).
+func apiVPPPackageNames() []string { return []string{"ip"} }
 
 // apiPass is one generator run and the file of every package it publishes.
 // GoVPP v0.13.0 resolves every binapi import of a run under its one
@@ -51,12 +56,23 @@ type apiPass struct {
 	name         string // the run's output directory in the generation scratch
 	suffix       string // the file of each package this run publishes
 	importPrefix string
+	packages     []string
 }
 
 func apiPasses() []apiPass {
 	return []apiPass{
-		{name: "messages", suffix: ".ba.go", importPrefix: apiGoVPPImports},
-		{name: "services", suffix: "_rpc.ba.go", importPrefix: apiZeImports},
+		{
+			name:         "messages",
+			suffix:       ".ba.go",
+			importPrefix: apiGoVPPImports,
+			packages:     append(apiPackageNames(), apiVPPPackageNames()...),
+		},
+		{
+			name:         "services",
+			suffix:       "_rpc.ba.go",
+			importPrefix: apiZeImports,
+			packages:     apiPackageNames(),
+		},
 	}
 }
 
@@ -110,7 +126,9 @@ func generateAPI(ctx context.Context, root, scratch string, docker apiDocker,
 	if err := os.Mkdir(input, 0o750); err != nil {
 		return report, err
 	}
-	for _, name := range append(apiPackageNames(), "interface_types", "ethernet_types", "ip_types") {
+	jsonInputs := append(apiPackageNames(), apiVPPPackageNames()...)
+	jsonInputs = append(jsonInputs, "interface_types", "ethernet_types", "ip_types", "fib_types", "mfib_types")
+	for _, name := range jsonInputs {
 		if err := apiReadJSON(ctx, docker, image.Reference, input, name); err != nil {
 			return report, err
 		}
@@ -145,7 +163,7 @@ func apiRunGenerator(ctx context.Context, process interoplab.ProcessRunner,
 		Directory: root, Environment: environ, Timeout: 10 * time.Minute,
 		Stdout: os.Stderr, Stderr: os.Stderr,
 	}
-	command.Arguments = append(command.Arguments, apiPackageNames()...)
+	command.Arguments = append(command.Arguments, pass.packages...)
 	result, err := process.Run(ctx, command)
 	if err != nil {
 		return err

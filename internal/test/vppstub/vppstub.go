@@ -79,6 +79,7 @@ const (
 	vppStubFieldSessionID     = "session_id"
 	vppStubFieldVrID          = "vr_id"
 	vppStubFieldCount         = "count"
+	vppStubFieldCursor        = "cursor"
 	vppStubFieldIsIP6         = "is_ip6"
 	vppStubFieldIsIPv6        = "is_ipv6"
 	vppStubFieldVrfID         = "vrf_id"
@@ -1109,7 +1110,7 @@ func (state *vppStubState) serveConnectionScopedOrDump(
 		return true, state.serveACLDump(connection, name, contextID, body)
 	case "sr_policies_dump", "sr_steering_pol_dump", "ip_table_dump":
 		return true, state.serveSRv6Dump(connection, name, contextID, body)
-	case "fib_source_dump", "ip_route_dump", "ip_route_v2_dump", "ip_neighbor_dump":
+	case "fib_source_dump", "ip_route_dump", "ip_route_v2_dump", "ip_route_v2_get", "ip_neighbor_dump":
 		return true, state.serveRouteOrNeighborDump(connection, name, contextID, body)
 	case "gre_tunnel_dump", "vxlan_tunnel_v2_dump", "wireguard_interface_dump",
 		"wireguard_peers_dump", "sw_interface_span_dump", "lcp_itf_pair_get_v2":

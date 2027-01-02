@@ -612,7 +612,11 @@ func openFibVPPWriterWithMarks(connector *vppcomp.Connector, table uint32, store
 			"why VPP is not answering", err)
 	}
 	lost := connectionLostSince(connector, generation)
-	f, err := openFibVPPWriterOnWithMarks(newWriterChannel(ch, lost), table, store, locators, connector.BeginLongRead, marks)
+	streamOpener := func(ctx context.Context) (api.Stream, error) {
+		return connector.NewStreamForGeneration(ctx, generation,
+			core.WithReplySize(1024), core.WithReplyTimeout(vppReplyTimeout()))
+	}
+	f, err := openFibVPPWriterOnWithStream(newWriterChannel(ch, lost), streamOpener, table, store, locators, connector.BeginLongRead, marks)
 	if err != nil {
 		return nil, err
 	}
@@ -644,6 +648,10 @@ func openFibVPPWriterOn(ch *writerChannel, table uint32, store srv6StateStore, l
 }
 
 func openFibVPPWriterOnWithMarks(ch *writerChannel, table uint32, store srv6StateStore, locators *atomic.Pointer[srv6LocatorConfig], beginLongRead func(string) func(), marks *adoptedMarks) (*fibVPP, error) {
+	return openFibVPPWriterOnWithStream(ch, nil, table, store, locators, beginLongRead, marks)
+}
+
+func openFibVPPWriterOnWithStream(ch *writerChannel, openStream func(context.Context) (api.Stream, error), table uint32, store srv6StateStore, locators *atomic.Pointer[srv6LocatorConfig], beginLongRead func(string) func(), marks *adoptedMarks) (*fibVPP, error) {
 	ch.SetReplyTimeout(vppReplyTimeout())
 	routes, err := openRouteSource(ch)
 	if err != nil {
@@ -652,13 +660,15 @@ func openFibVPPWriterOnWithMarks(ch *writerChannel, table uint32, store srv6Stat
 			"none: run 'ze show doctor' to see whether VPP is answering, and run a VPP release that "+
 			"serves fib_source_add and ip_route_add_del_v2", err)
 	}
+	routes.beginLongRead = beginLongRead
+	routes.openStream = openStream
+	routes.lost = ch.lost
 	if marks != nil {
 		routes.markStaleKeys(marks.ipKeys)
 		routes.markHiddenKeys(marks.hidden)
 	} else {
 		// Read what the source holds before any route is installed or any replay
 		// asked for: everything under it now is a previous run's.
-		routes.beginLongRead = beginLongRead
 		routes.markStale()
 	}
 	f := newFibVPP(newGovppBackend(ch, table, routes))

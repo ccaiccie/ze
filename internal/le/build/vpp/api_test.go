@@ -36,7 +36,7 @@ func TestVPPAPIGenerationPublishesPatchedBindings(t *testing.T) {
 	if docker.released != 1 {
 		t.Fatalf("released %d image leases", docker.released)
 	}
-	if docker.reads != 6 {
+	if docker.reads != 9 {
 		t.Fatalf("read %d JSON inputs", docker.reads)
 	}
 	if len(process.commands) != 2 {
@@ -414,6 +414,14 @@ func (p *apiProcessFixture) Run(_ context.Context, command interoplab.ProcessCom
 				if err := os.WriteFile(filepath.Join(output, "memclnt", name), []byte(apiMemclntFixture()), 0o600); err != nil {
 					return interoplab.ProcessResult{}, err
 				}
+			}
+		}
+		if slices.Contains(command.Arguments, "ip") {
+			if err := os.MkdirAll(filepath.Join(output, "ip"), 0o750); err != nil {
+				return interoplab.ProcessResult{}, err
+			}
+			if err := os.WriteFile(filepath.Join(output, "ip", "ip.ba.go"), []byte(apiIPFixture()), 0o600); err != nil {
+				return interoplab.ProcessResult{}, err
 			}
 		}
 	}

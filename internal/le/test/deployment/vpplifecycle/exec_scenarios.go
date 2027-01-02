@@ -364,7 +364,7 @@ func runFreezeAdoptWithArtifacts(ctx context.Context, root string, artifacts *bu
 		return finishScenario(ScenarioFreezeAdopt, checks, ""), nil
 	}
 	checks = append(checks, passCheck("no-route-dump-on-adoption",
-		"VPP API trace holds 0 ip_route_v2_dump and 0 mpls_route_dump calls during adoption (V-5/AC-8)"))
+		"VPP API trace holds 0 ip_route_v2_get, 0 ip_route_v2_dump, and 0 mpls_route_dump calls during adoption (V-5/AC-8)"))
 
 	var summary textbuf.Buffer
 	summary.Str("pid=").Int(int64(pid1)).Str(" adopted after SIGSTOP; post-resume max gap ").
@@ -653,7 +653,7 @@ func analyzePingTimeline(raw string, resumeEpoch float64) (pingTimelineStats, er
 
 func traceContainsRouteDump(traceOut string) (string, bool) {
 	lower := strings.ToLower(traceOut)
-	for _, needle := range []string{"ip_route_v2_dump", "mpls_route_dump"} {
+	for _, needle := range []string{"ip_route_v2_get", "ip_route_v2_dump", "mpls_route_dump"} {
 		if strings.Contains(lower, needle) {
 			return needle, true
 		}

@@ -27,6 +27,7 @@ import (
 	"go.fd.io/govpp/binapi/mpls"
 	"go.fd.io/govpp/binapi/pipe"
 
+	zeip "github.com/ze-software/ze/internal/component/vpp/binapi/ip"
 	"github.com/ze-software/ze/internal/plugins/iface/vpp/binapi/ip6_dad"
 )
 
@@ -823,6 +824,47 @@ func TestVPPStubRoutesAndInterfaceEvents(t *testing.T) {
 	}
 	if miscFrames[6].name != "control_ping_reply" {
 		t.Fatalf("after route delete, expected empty ip_route_v2_dump ending at control_ping_reply, got %s", miscFrames[6].name)
+	}
+
+	// ip_route_v2_get returns matching details followed by ip_route_v2_get_reply with terminal cursor.
+	getFrames, err := vppStubNativeExchange(t, state,
+		vppStubNativeRequest{
+			message: &ip.IPRouteAddDelV2{IsAdd: true, Route: ip.IPRouteV2{TableID: 0, Prefix: pfx, Src: vppStubFibSourceID, NPaths: 1, Paths: []fib_types.FibPath{path}}},
+			context: 50,
+		},
+		vppStubNativeRequest{
+			message: &zeip.IPRouteV2Get{Cursor: 0, Src: vppStubFibSourceID, AllTables: true},
+			context: 51,
+		},
+		vppStubNativeRequest{
+			message: &zeip.IPRouteV2Get{Cursor: 0, Src: vppStubFibSourceID, AllTables: false, Table: zeip.IPTable{TableID: 99}},
+			context: 52,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(getFrames) != 4 {
+		t.Fatalf("ip_route_v2_get frames len = %d, want 4 (%+v)", len(getFrames), getFrames)
+	}
+	if getFrames[1].name != "ip_route_v2_details" {
+		t.Fatalf("frame[1] = %s, want ip_route_v2_details", getFrames[1].name)
+	}
+	if getFrames[2].name != "ip_route_v2_get_reply" {
+		t.Fatalf("frame[2] = %s, want ip_route_v2_get_reply", getFrames[2].name)
+	}
+	if getFrames[3].name != "ip_route_v2_get_reply" {
+		t.Fatalf("frame[3] = %s, want ip_route_v2_get_reply", getFrames[3].name)
+	}
+	var getReply zeip.IPRouteV2GetReply
+	if err := getReply.Unmarshal(getFrames[2].body); err != nil {
+		t.Fatal(err)
+	}
+	if getReply.Retval != 0 {
+		t.Fatalf("getReply.Retval = %d, want 0", getReply.Retval)
+	}
+	if getReply.Cursor != ^uint32(0) {
+		t.Fatalf("getReply.Cursor = %#x, want ^uint32(0)", getReply.Cursor)
 	}
 }
 

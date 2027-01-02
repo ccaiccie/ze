@@ -23,8 +23,8 @@ source of its own named `ze-fib-vpp`:
 | Find the source | `fib_source_dump` | Lists every source with its id, priority and name |
 | Register it when absent | `fib_source_add` (priority `0x10`) | `fib_source_allocate` gives a new id, even for a name it holds, so the writer looks the name up first: every Ze run against one VPP process shares the source |
 | Install or remove a route | `ip_route_add_del_v2` with `src` set | Adds or removes that source's contribution to the entry; `src` 0 would mean `FIB_SOURCE_API` |
-| List the source's routes | `ip_table_dump`, then `ip_route_v2_dump` per table with `src` set | Lists the prefixes it forwards by that source. A prefix that another source forwards is not listed, even when the source has a route for it too |
-| List every route | The same, with `src` 0 | Lists each prefix once, with the source that forwards it. It does not say which other sources have a route there |
+| List the source's routes | `ip_route_v2_get` (`all_tables`, `src` set, falling back to `ip_table_dump` + `ip_route_v2_dump` if absent) | Lists the prefixes it forwards by that source across all IPv4 and IPv6 tables in ~1 ms chunks. A prefix that another source forwards is not listed, even when the source has a route for it too |
+| List every route | The same, with `src` 0 | Lists each prefix once across all tables, with the source that forwards it. It does not say which other sources have a route there |
 
 A delete names the source, so it takes away only fib-vpp's contribution: an
 interface, DHCP, CLI or other API client's route for the same prefix stays in
@@ -70,16 +70,18 @@ hides. Both are warnings.
 | `fib-vpp-linux-routes`, `doctor-fib-vpp-linux-route` | A route typed in Linux hides a route Ze installed: the prefix, the VPP table, and whether VPP forwards by it or drops the traffic. 32 routes, one finding each, and a count of the rest. When VPP does not list its routes, one finding says that Ze cannot tell | `ip route del <prefix>`, with `table <n>` outside VPP table 0 |
 
 The second check asks VPP again each time. It finds `lcp-rt` in `fib_source_dump`,
-sends `ip_route_v2_dump` with that source for each table, and keeps the prefixes
-that Ze also installed and does not steer. VPP answers with the few routes typed by
-hand, so a large FIB is not copied to Ze, but it still walks each table once for
-the answer. The writer sends no route meanwhile, because the two share a channel.
-VPP lists only the prefixes it forwards by `lcp-rt`, so a connected prefix gives no
-finding. Ze reads the type of each path to tell whether VPP drops. The check itself has
-not been run against a real VPP. With no `lcp-rt`, or no
-route installed, no table is asked.
+scans routes with `ip_route_v2_get` (`all_tables`, falling back to per-table
+`ip_route_v2_dump`), and keeps the prefixes that Ze also installed and does not
+steer. VPP answers with the few routes typed by hand, so a large FIB is not
+copied to Ze and `ip_route_v2_get` yields thread 0 every ~1 ms. The writer sends
+no route meanwhile, because the two share a channel. VPP lists only the prefixes
+it forwards by `lcp-rt`, so a connected prefix gives no finding. Ze reads the
+type of each path to tell whether VPP drops. The check itself has
+not been run against a real VPP with operator static routes in Linux (the live
+forwarding proofs load 60,000 `lcp-rt` routes that do not overlap Ze's). With
+no `lcp-rt`, or no route installed, no table is asked.
 <!-- source: internal/plugins/fib/vpp/doctor_source_order.go -- sourcePriorityDoctorFindings, linuxRouteDoctorFindings, linuxRoutesHidingOurs, dropsTraffic -->
-<!-- source: internal/plugins/fib/vpp/routesource.go -- openRouteSource, findFibSource, dumpSourceRoutes -->
+<!-- source: internal/plugins/fib/vpp/routesource.go -- openRouteSource, findFibSource, dumpSourceRoutesFrom, dumpSourceRoutesChunked, dumpSourceRoutes -->
 <!-- test: internal/plugins/fib/vpp/routesource_test.go TestFibSourceOlderPriorityReported, TestFibLinuxStaticRouteReported, TestFibLinuxRouteThatHidesNothing, TestFibLinuxRouteFixNamesItsTable, TestFibLinuxRouteDumpFailureReported -->
 
 ## The sweep
@@ -388,23 +390,26 @@ table 0 ([mpls-kernel.md](../mpls/mpls-kernel.md#the-drift-check-of-label-entrie
 and reports each route that is missing, extra, or has other paths. It changes
 nothing in VPP.
 
-**Worker threads keep forwarding during a dump on Ze's patched VPP.** Upstream
-VPP takes the worker barrier during `ip_route_v2_dump`, `ip_table_dump`,
+**Forwarding and control-plane responsiveness during route reads on Ze's patched VPP.**
+Upstream VPP takes the worker barrier during `ip_route_v2_dump`, `ip_table_dump`,
 `ip_route_lookup_v2`, `mpls_route_dump`, and `fib_source_dump`. Ze's patch
 `third_party/vpp-patches-v26.06/0114-fib-mp-safe-route-dumps.patch` marks those
 read-only FIB query handlers MP-safe (`is_mp_safe = 1`), so worker threads keep
-forwarding packets uninterrupted during `fib-vpp` drift checks, startup stale
-sweeps, and `fib-vpp-linux-routes` (`show doctor`). A full-table check still
-keeps main thread 0 busy for the duration of the dump (4.5 seconds measured at
-1,000,000 IPv4 routes and 600 tables;
-[vpp-deployment-reference.md](../../research/vpp-deployment-reference.md),
-"Facts"), so control-plane API handlers serialize behind it, and on
-single-threaded VPP (`workers 0`) thread 0 is also the forwarding thread
-(`system diagnostics drift-interval 0` disables periodic sweeps). The declared
-long read keeps the alive test from taking main-thread silence for a loss. Two
-checks never run together. A check has 15 seconds. One that still waits for its
-turn when its caller stops waiting does not run, so a caller that tries again
-adds no further main-thread work.
+forwarding packets uninterrupted. Building on `0114`, patch
+`third_party/vpp-patches-v26.06/0115-fib-chunked-route-get.patch` adds the
+stateless cursor-paginated `ip_route_v2_get` RPC (`~1 ms` / `512`-route chunks
+across `fib_entry_pool`, supporting `all_tables`), which `fib-vpp` uses for
+startup stale marking, `show system drift`, and `fib-vpp-linux-routes` when VPP
+advertises it (falling back to `ip_route_v2_dump` otherwise). Because each chunk
+yields main thread 0 within ~1 ms, single-threaded VPP (`workers 0`) keeps
+forwarding with ~11 ms max ping gap / ~3 ms max RTT (vs 780 ms freeze under
+`0114` alone) and concurrent main-thread control-plane requests (`ip_route_add_del_v2`,
+`ControlPing`) interleave within milliseconds (~9 ms max RPC RTT vs ~664 ms stall
+under `0114`). `system diagnostics drift-interval 0` still disables periodic
+sweeps if desired. The declared long read keeps the alive test from taking main-thread
+silence for a loss. Two checks never run together. A check has 15 seconds. One that
+still waits for its turn when its caller stops waiting does not run, so a caller that
+tries again adds no further main-thread work.
 
 **A commit does not wait for the check.** The check runs on a worker of its own, beside the
 other callbacks of the plugin (`OnConcurrentDriftCheck`), because a commit has one second.

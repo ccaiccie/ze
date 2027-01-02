@@ -677,7 +677,7 @@ fix to correct the configuration and commit before Ze restarts).
 | `doctor-firewall-reapply` | the firewall, or waiting links held down after an unanswered or refused apply (fix: correct what the error names, then commit — do not restart the firewall plugin, which flushes rules on links that are already up) |
 | `doctor-firewall-late-refusal` | a firewall commit queued while VPP was not connected was refused (or went unanswered) after VPP connected; Ze applied the previous firewall so waiting links came up with it (or left links down when no earlier firewall was accepted). Correct the configuration and commit before Ze restarts |
 | `doctor-firewall-vpp-orphan-nat` | surviving Ze-tagged (`ze/` or `ze-nat/`) NAT44 static mappings left in VPP after failed orphan cleanup while VPP is connected, ignoring untagged mappings |
-| `doctor-traffic-pending` | the committed `traffic control` configuration is recorded and waiting for VPP to connect (`ze show diagnostic doctor-traffic-pending`) |
+| `doctor-traffic-pending` | the committed `traffic control` configuration is recorded and waiting either for VPP to connect (`ze show diagnostic doctor-traffic-pending`) or for the `interface` component to create a configured VPP interface (`ze show doctor`) |
 | `doctor-traffic-reapply` | the traffic control |
 | `doctor-traffic-vpp-orphan` | surviving Ze-owned policers (`ze/<iface>/<class>`) or classify tables (`0x5a655443`) left in VPP after failed cleanup or deleted-interface retention while VPP is connected, ignoring untagged objects |
 | `doctor-static-route-skipped` | a static route |
@@ -1753,13 +1753,14 @@ Three places expose VPP state through ze:
    a route typed by hand in Linux, because VPP does not say whether it holds Ze's route
    too.
 
-   On Ze's patched VPP (`0114`), read-only FIB dumps are MP-safe and take no worker
-   barrier, so worker threads keep forwarding traffic uninterrupted both during
-   periodic `fib-vpp` sweeps and during `show doctor` (`fib-vpp-linux-routes`). At
-   1,000,000 routes the dump still occupies VPP's main control-plane thread for
-   about 4.5 seconds (and on single-threaded `workers 0` deployments the main thread
-   handles forwarding too). On a single-threaded VPP with a large table,
-   `set system diagnostics drift-interval 0` stops the background runs. See
+   On Ze's patched VPP (`0114` and `0115`), read-only FIB queries are MP-safe
+   and use stateless ~1 ms chunked reads (`ip_route_v2_get`) across all tables
+   without taking a worker barrier. Neither multi-worker packet forwarding,
+   single-threaded (`workers 0`) forwarding, nor concurrent main-thread
+   control-plane route updates stall during periodic `fib-vpp` sweeps, startup
+   stale scans, or `show doctor` (`fib-vpp-linux-routes`). On any VPP setup where
+   you want no periodic drift sweeps, `set system diagnostics drift-interval 0`
+   still turns the background timer off. See
    [Background checks](production-diagnostics.md#background-checks).
 
    A commit of `fib vpp` does not wait for a check that runs. A commit that removes a
