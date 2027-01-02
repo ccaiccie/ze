@@ -222,7 +222,9 @@ func linkToInfo(link netlink.Link) iface.InterfaceInfo {
 	}
 	// PermHWAddr is the factory/permanent address (IFLA_PERM_ADDRESS); empty
 	// for virtual kinds and for NICs whose driver does not report one.
-	if len(attrs.PermHWAddr) > 0 {
+	// Linux ARPHRD_TUNNEL6 (e.g. ip6tnl0) populates IFLA_PERM_ADDRESS with a
+	// 16-byte IPv6 address, which is not an Ethernet MAC.
+	if len(attrs.PermHWAddr) == 6 {
 		info.PermanentMAC = attrs.PermHWAddr.String()
 	}
 	// IFLA_IFALIAS carries the owned-device ownership marker ("ze:owned:<owner>")

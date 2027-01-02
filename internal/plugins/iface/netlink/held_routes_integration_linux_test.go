@@ -7,7 +7,9 @@ package ifacenetlink
 
 import (
 	"net"
+	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -57,6 +59,23 @@ func requireReturned(t *testing.T, b *netlinkBackend, held []iface.HeldRoute) {
 	}
 }
 
+func awaitAddressReady(t *testing.T, addr string) {
+	t.Helper()
+	parsed := netip.MustParseAddr(addr)
+	deadline := time.Now().Add(addressCheckLimit)
+	for {
+		tentative, err := isChecked(parsed)
+		require.NoError(t, err)
+		if !tentative {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("address %s stayed tentative", addr)
+		}
+		time.Sleep(addressCheckPoll) // sleep(poll-interval): wait for kernel async addrconf_dad_work before netlink.RouteAdd
+	}
+}
+
 // VALIDATES: the routes of the operator, of both families, with a source address, a metric and
 // another table, are the same again after the device went down, and after it was made again with
 // another index. A second return changes nothing.
@@ -71,6 +90,7 @@ func TestHeldRoutesComeBack(t *testing.T) {
 	b := &netlinkBackend{}
 	require.NoError(t, b.CreateDummy(heldLink))
 	index := setHeldLinkUp(t, heldAddr4, heldAddr6).Attrs().Index
+	awaitAddressReady(t, "2001:db8::10")
 	_, far, err := net.ParseCIDR("198.51.100.0/24")
 	require.NoError(t, err)
 	for _, route := range []netlink.Route{
@@ -151,6 +171,7 @@ func TestAHeldRouteGetsItsSourceBack(t *testing.T) {
 	require.NoError(t, err)
 	source.Flags = unix.IFA_F_NODAD // For the first time only.
 	require.NoError(t, netlink.AddrAdd(link, source))
+	awaitAddressReady(t, "2001:db8::10")
 	require.NoError(t, netlink.RouteAdd(&netlink.Route{
 		LinkIndex: link.Attrs().Index, Gw: net.ParseIP("fe80::1"), Src: net.ParseIP("2001:db8::10"), Protocol: unix.RTPROT_STATIC,
 	}))

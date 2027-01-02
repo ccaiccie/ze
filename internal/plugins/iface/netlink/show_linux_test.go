@@ -78,6 +78,25 @@ func TestGetInterfaceRetriesAnInterruptedAddressDump(t *testing.T) {
 	assert.Equal(t, 2, dumps)
 }
 
+// TestLinkToInfoIgnoresNonSixBytePermHWAddr checks that linkToInfo ignores
+// 16-byte tunnel permanent addresses (such as ip6tnl0) and keeps 6-byte MACs.
+//
+// VALIDATES: linkToInfo PermanentMAC 6-byte length filter.
+// PREVENTS: treating ip6tnl0's 16-byte IFLA_PERM_ADDRESS as an Ethernet MAC
+// during permanent MAC lookup or restoration.
+func TestLinkToInfoIgnoresNonSixBytePermHWAddr(t *testing.T) {
+	mac := net.HardwareAddr{0x02, 0x5a, 0x45, 0x00, 0x01, 0x02}
+	dummy := &netlink.Dummy{}
+	dummy.Name = "dummy0"
+	dummy.PermHWAddr = mac
+	assert.Equal(t, mac.String(), linkToInfo(dummy).PermanentMAC)
+
+	tunnel := &netlink.Ip6tnl{}
+	tunnel.Name = "ip6tnl0"
+	tunnel.PermHWAddr = net.HardwareAddr{0x2e, 0x36, 0xaa, 0x21, 0xef, 0x6d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	assert.Empty(t, linkToInfo(tunnel).PermanentMAC)
+}
+
 // TestGetInterfaceRefusesAFailedAddressRead fails the address dump of every
 // link.
 //
