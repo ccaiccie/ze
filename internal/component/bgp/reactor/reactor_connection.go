@@ -97,9 +97,15 @@ func (r *Reactor) routeInbound(conn net.Conn, arrival uint64, source netip.Addr,
 
 func (r *Reactor) routeInboundInInstance(instance string, conn net.Conn, arrival uint64, source netip.Addr, attribute func() (*Peer, connectionCallback, inboundOutcome)) {
 	inst := canonicalInstance(instance)
+	r.routeInboundWithReplacement(conn, arrival, func() *peerReplacement {
+		return r.replacementForInInstanceLocked(inst, source)
+	}, attribute)
+}
+
+func (r *Reactor) routeInboundWithReplacement(conn net.Conn, arrival uint64, findReplacement func() *peerReplacement, attribute func() (*Peer, connectionCallback, inboundOutcome)) {
 	var left *Peer
 	for range inboundRouteAttempts {
-		if leaving, waited := r.awaitPeerReplacementInInstance(inst, source, arrival); waited != inboundKept {
+		if leaving, waited := r.awaitPeerReplacementBy(findReplacement, arrival); waited != inboundKept {
 			r.refuseInbound(conn, leaving, waited, nil)
 			return
 		}
@@ -128,7 +134,7 @@ func (r *Reactor) routeInboundInInstance(instance string, conn net.Conn, arrival
 		// The lookup and the replacement mark are two reads. A replacement
 		// that began between them is still marked, and one that also ended
 		// moved peerGeneration.
-		if r.peerBeingReplacedInInstance(inst, source) {
+		if r.hasPeerReplacementBy(findReplacement) {
 			continue
 		}
 		if r.peerGeneration.Load() != generation {
@@ -253,7 +259,9 @@ func (r *Reactor) serveListenerConnection(conn net.Conn, arrival uint64, listene
 func (r *Reactor) serveListenerConnectionInInstance(instance string, conn net.Conn, arrival uint64, listenerAddr netip.Addr, port int) {
 	inst := canonicalInstance(instance)
 	source := inboundSource(conn)
-	r.routeInboundInInstance(inst, conn, arrival, source, func() (*Peer, connectionCallback, inboundOutcome) {
+	r.routeInboundWithReplacement(conn, arrival, func() *peerReplacement {
+		return r.replacementForListenerInInstanceLocked(inst, source, listenerAddr, port)
+	}, func() (*Peer, connectionCallback, inboundOutcome) {
 		// listenerPeerKeyInInstance answers the key of a peer that is the sole
 		// claimant of the socket, so that peer takes the connection with no
 		// remote address match. A peer with a TCP-MD5 password takes it that
@@ -366,36 +374,42 @@ func (r *Reactor) listenerClaimantsForBindingInInstance(instance string, binding
 	inst := canonicalInstance(instance)
 	count := 0
 	var only *PeerSettings
-	for _, peer := range r.peerMapLocked(inst) {
+	peers := r.peerMapLocked(inst)
+	for _, peer := range peers {
 		s := peer.Settings()
-		if !s.LocalAddress.IsValid() || !s.Connection.IsPassive() {
-			continue
-		}
-		if r.peerListenPort(s) != binding.port {
-			continue
-		}
-		match := binding.matches(r, s.LocalAddress)
-		if match == transportAddressUnknown {
+		claims, uncertain := r.listenerBindingClaimsPeerLocked(binding, s)
+		if uncertain {
 			return 0, nil, false
 		}
-		if match != transportAddressSame {
+		if !claims {
 			continue
 		}
 		count++
 		only = s
 	}
-	for _, dg := range r.dynamicGroupsLocked(inst) {
-		if dg.Settings == nil || !dg.Settings.LocalAddress.IsValid() || !dg.Settings.Connection.IsPassive() {
+	for key, replacement := range r.replacementsLocked(inst) {
+		if _, present := peers[key]; present {
 			continue
 		}
-		if r.peerListenPort(dg.Settings) != binding.port {
+		if replacement.leaving == nil {
 			continue
 		}
-		match := binding.matches(r, dg.Settings.LocalAddress)
-		if match == transportAddressUnknown {
+		claims, uncertain := r.listenerBindingClaimsPeerLocked(binding, replacement.leaving.Settings())
+		if uncertain {
 			return 0, nil, false
 		}
-		if match != transportAddressSame {
+		if !claims {
+			continue
+		}
+		count++
+		only = nil
+	}
+	for _, dg := range r.dynamicGroupsLocked(inst) {
+		claims, uncertain := r.listenerBindingClaimsPeerLocked(binding, dg.Settings)
+		if uncertain {
+			return 0, nil, false
+		}
+		if !claims {
 			continue
 		}
 		count++

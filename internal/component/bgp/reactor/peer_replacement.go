@@ -121,9 +121,112 @@ func (r *Reactor) peerBeingReplaced(source netip.Addr) bool {
 }
 
 func (r *Reactor) peerBeingReplacedInInstance(instance string, source netip.Addr) bool {
+	return r.hasPeerReplacementBy(func() *peerReplacement {
+		return r.replacementForInInstanceLocked(instance, source)
+	})
+}
+
+// hasPeerReplacementBy reports whether find locates an active replacement under
+// r.mu. The caller MUST NOT hold r.mu.
+func (r *Reactor) hasPeerReplacementBy(find func() *peerReplacement) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.replacementForInInstanceLocked(instance, source) != nil
+	return find() != nil
+}
+
+// replacementForListenerInInstanceLocked returns the replacement a connection
+// arriving on the listener bound to listenerAddr:port in instance from source
+// should wait for, or nil. When source itself names a replaced peer, that
+// replacement wins. Otherwise a non-default listener with a single passive
+// claimant being replaced (and no active peer or dynamic group sharing that
+// socket) answers that leaving peer's replacement when its TCP-MD5 settings
+// cover source. The caller MUST hold r.mu.
+func (r *Reactor) replacementForListenerInInstanceLocked(instance string, source, listenerAddr netip.Addr, port int) *peerReplacement {
+	inst := canonicalInstance(instance)
+	if repl := r.replacementForInInstanceLocked(inst, source); repl != nil {
+		return repl
+	}
+	if port == DefaultBGPPort {
+		return nil
+	}
+	if r.hasWildcardDynamicGroupOnPortInInstance(inst, port) {
+		return nil
+	}
+	repls := r.replacementsLocked(inst)
+	if len(repls) == 0 {
+		return nil
+	}
+	binding := r.listenerBindingForAddressPortInInstance(inst, listenerAddr, port)
+	if binding.declarationErr != nil {
+		return nil
+	}
+	for _, dg := range r.dynamicGroupsLocked(inst) {
+		claims, uncertain := r.listenerBindingClaimsPeerLocked(binding, dg.Settings)
+		if uncertain {
+			return nil
+		}
+		if claims {
+			return nil
+		}
+	}
+	for key, peer := range r.peerMapLocked(inst) {
+		if _, replacing := repls[key]; replacing {
+			continue
+		}
+		claims, uncertain := r.listenerBindingClaimsPeerLocked(binding, peer.Settings())
+		if uncertain {
+			return nil
+		}
+		if claims {
+			return nil
+		}
+	}
+	count := 0
+	var only *peerReplacement
+	for _, replacement := range repls {
+		if replacement.leaving == nil {
+			continue
+		}
+		claims, uncertain := r.listenerBindingClaimsPeerLocked(binding, replacement.leaving.Settings())
+		if uncertain {
+			return nil
+		}
+		if !claims {
+			continue
+		}
+		count++
+		only = replacement
+	}
+	if count != 1 {
+		return nil
+	}
+	if !passwordCoversSource(only.leaving.Settings(), source) {
+		return nil
+	}
+	return only
+}
+
+// listenerBindingClaimsPeerLocked reports whether a passive peer with
+// settings s claims the listening socket represented by binding. The caller
+// MUST hold r.mu.
+func (r *Reactor) listenerBindingClaimsPeerLocked(binding listenerBinding, s *PeerSettings) (claims, uncertain bool) {
+	if s == nil {
+		return false, false
+	}
+	if !s.LocalAddress.IsValid() {
+		return false, false
+	}
+	if !s.Connection.IsPassive() {
+		return false, false
+	}
+	if r.peerListenPort(s) != binding.port {
+		return false, false
+	}
+	match := binding.matches(r, s.LocalAddress)
+	if match == transportAddressUnknown {
+		return false, true
+	}
+	return match == transportAddressSame, false
 }
 
 // joinPeerReplacement makes the connection numbered arrival the one that waits
@@ -133,9 +236,15 @@ func (r *Reactor) joinPeerReplacement(source netip.Addr, arrival uint64) (inboun
 }
 
 func (r *Reactor) joinPeerReplacementInInstance(instance string, source netip.Addr, arrival uint64) (inboundWait, bool) {
+	return r.joinPeerReplacementBy(func() *peerReplacement {
+		return r.replacementForInInstanceLocked(instance, source)
+	}, arrival)
+}
+
+func (r *Reactor) joinPeerReplacementBy(find func() *peerReplacement, arrival uint64) (inboundWait, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	replacement := r.replacementForInInstanceLocked(instance, source)
+	replacement := find()
 	if replacement == nil {
 		return inboundWait{}, false
 	}
@@ -163,10 +272,16 @@ func (r *Reactor) awaitPeerReplacement(source netip.Addr, arrival uint64) (*Peer
 }
 
 func (r *Reactor) awaitPeerReplacementInInstance(instance string, source netip.Addr, arrival uint64) (*Peer, inboundOutcome) {
-	if !r.peerBeingReplacedInInstance(instance, source) {
+	return r.awaitPeerReplacementBy(func() *peerReplacement {
+		return r.replacementForInInstanceLocked(instance, source)
+	}, arrival)
+}
+
+func (r *Reactor) awaitPeerReplacementBy(find func() *peerReplacement, arrival uint64) (*Peer, inboundOutcome) {
+	if !r.hasPeerReplacementBy(find) {
 		return nil, inboundKept
 	}
-	wait, waits := r.joinPeerReplacementInInstance(instance, source, arrival)
+	wait, waits := r.joinPeerReplacementBy(find, arrival)
 	if !waits {
 		return nil, inboundKept
 	}

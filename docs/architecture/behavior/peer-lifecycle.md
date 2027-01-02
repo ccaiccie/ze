@@ -1326,7 +1326,9 @@ another remote port is marked too. Two things read the mark:
 - A connection from the neighbor's address waits for the end of the mark
   (`awaitPeerReplacement`) and is then attributed as if it had just arrived. It
   waits on the goroutine the listener gave it, and a stop of the reactor ends
-  the wait.
+  the wait. A connection arriving on a non-default listening socket whose sole
+  passive claimant is being replaced (and whose TCP-MD5 settings cover the
+  source) also waits for that replacement (`replacementForListenerInInstanceLocked`).
 - A dynamic group whose range covers the address creates no member there
   (`tryCreateDynamicPeerEligible`). A member would take the address, and the
   addition would then be refused. `create bgp peer` is refused for such an address
@@ -1514,6 +1516,7 @@ none of them. These closes write no such line:
 <!-- source: internal/component/bgp/reactor/peer_connection.go — setInboundConnection, reclaimInbound -->
 <!-- source: internal/component/bgp/reactor/inbound_refusal_diagnostic.go — reportInboundRefused, reportUnknownInbound, refuseInbound -->
 <!-- test: internal/component/bgp/reactor/peer_replacement_test.go TestInboundDuringPeerReplacementReachesTheNewPeer, TestReplacedPeerKeepsItsAddress, TestFailedReplacementKeepsTheAddressUntilTheRollback, TestLaterInboundTakesThePlaceOfAnEarlierOne -->
+<!-- test: internal/component/bgp/reactor/peer_replacement_listener_test.go TestInboundDuringSoleClaimantReplacementReachesTheNewPeer, TestInboundDuringSoleClaimantReplacementRefusedWhenKeyed, TestInboundDuringSoleClaimantReplacementRefusedWhenSharedOrDefaultPort -->
 <!-- test: internal/component/bgp/reactor/peer_replacement_password_test.go TestReplacedPeerPasswordDecidesTheWaitingConnection, TestLateConnectionUnderTheOldPasswordIsRefused, TestRollbackRefusesAConnectionAcceptedUnderTheNewPassword, TestHeldInboundIsRejectedWhenThePasswordChanged -->
 <!-- test: internal/component/bgp/reactor/inbound_refusal_diagnostic_test.go TestInboundRefusalReportsOncePerWindow, TestInboundRefusalThatIsNoFaultRaisesNoEvent -->
 
