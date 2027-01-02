@@ -3,9 +3,9 @@
     "internal/component/sysrib/stalesweep/schedule.go::Schedule.readNotes": "56dd378ef1bd59a8",
     "internal/plugins/fib/kernel/fibkernel.go::fibKernel.startupSweep": "71f7ae9a93946064",
     "internal/plugins/fib/vpp/routesource.go::routeSource.markStale": "ae17acae892e3e87",
-    "internal/plugins/fib/vpp/routesource.go::routeSource.readLeftovers": "879188a7a785643b"
+    "internal/plugins/fib/vpp/routesource.go::routeSource.readLeftovers": "fc43bd1fb759bde6"
   },
-  "note": "Independent re-judgement 2027-01-01 of the working tree, by reading; the judge ran no test. RFC 4724 Section 4.1: \"It MUST NOT differentiate between stale and other information during forwarding.\" Ze could differentiate only by changing the entry that the data plane holds. startupSweep is unchanged and changes no kernel route; the kernel test requires no delete, replace or add after it. markStale changed: it now lists the routes of every source and keeps two sets, stale and hidden, in Ze's memory. It still sends VPP dumps alone. The removal under a hidden prefix is sent by the sweep of its instance, never while BGP defers. TestVPPStaleRouteOutlivesTheSelectionDeferral requires no ip_route_add_del_v2 while BGP defers. The single-polarity annotation is still right: no code path treats a stale entry differently. Limit: the VPP count starts after the writer opened.",
+  "note": "Re-judgement 2027-01-02 after chunked ip_route_v2_get: readLeftovers reads VPP routes via WalkIPRoutesV2 (ip_route_v2_get or ip_route_v2_dump) and still records stale/hidden state solely in Ze memory with zero forwarding-entry changes or downgrades. TestVPPStaleRouteOutlivesTheSelectionDeferral still enforces zero IPRouteAddDelV2 mutations while BGP defers, and TestRFC4724RestartingSpeakerForwardingState enforces no kernel route modifications after startupSweep.",
   "requirement_sha": "af0da39317e5e83a",
   "tests": {
     "internal/plugins/fib/kernel/rfc4724_restarting_fib_test.go::TestRFC4724RestartingSpeakerForwardingState": "912ba720e404075f",
