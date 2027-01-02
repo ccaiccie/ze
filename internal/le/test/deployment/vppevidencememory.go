@@ -594,10 +594,10 @@ func (m *memoryTunnels) cableIsEncrypted() (VPPCheck, error) {
 		return VPPCheck{}, err
 	}
 	if fault := wireEncryptedFault(&wire, memoryDirectionFloor); fault != "" {
-		return m.fail(memoryCheckWire, fault, wire.evidence()), nil
+		return m.fail(memoryCheckWire, fault, wire.Evidence()), nil
 	}
 	return passVPPCheck(memoryCheckWire, "the cable carried ESP and WireGuard both ways, and no packet with an address of a protected network",
-		tailLines(wire.evidence())...), nil
+		tailLines(wire.Evidence())...), nil
 }
 
 // captureShowsCleartext is the control of the check before it, in the same state of
@@ -616,7 +616,7 @@ func (m *memoryTunnels) captureShowsCleartext() (VPPCheck, error) {
 		return m.fail(memoryCheckControl, "the ping outside both tunnels got no answer", text), nil
 	}
 	if fault := wireControlFault(&wire); fault != "" {
-		return m.fail(memoryCheckControl, fault, tbDetail(text, "\n", wire.evidence())), nil
+		return m.fail(memoryCheckControl, fault, tbDetail(text, "\n", wire.Evidence())), nil
 	}
 	return passVPPCheck(memoryCheckControl, "the same capture shows a packet outside both tunnels in the clear, both ways", wire.ClearLines...), nil
 }
@@ -693,7 +693,7 @@ func (m *memoryTunnels) forwardsWithoutZe() (VPPCheck, error) {
 		return VPPCheck{}, err
 	}
 	if fault := wireEncryptedFault(&wire, memoryLongPing); fault != "" {
-		return m.fail(memoryCheckWithoutZe, fault, wire.evidence()), nil
+		return m.fail(memoryCheckWithoutZe, fault, wire.Evidence()), nil
 	}
 	return check, nil
 }

@@ -43,6 +43,7 @@ import (
 	"github.com/ze-software/ze/internal/core/pcap"
 	"github.com/ze-software/ze/internal/core/textbuf"
 	"github.com/ze-software/ze/internal/le/interoplab"
+	"github.com/ze-software/ze/internal/le/test/deployment/ipsecguest"
 	"github.com/ze-software/ze/internal/test/vppcleartext"
 )
 
@@ -1317,82 +1318,8 @@ func decryptedProbePacket(packet []byte, frame vppCleartextProbeFrame) error {
 	return nil
 }
 
-// appendHexUint32Padded appends v as 8-digit zero-padded lowercase hexadecimal
-// into tb, matching VPP v26.06 format_ipsec_sa (`0x%08x`).
-func appendHexUint32Padded(tb *textbuf.Buffer, v uint32) {
-	const digits = "0123456789abcdef"
-	var buf [8]byte
-	for i := 7; i >= 0; i-- {
-		buf[i] = digits[v&0xf]
-		v >>= 4
-	}
-	for _, b := range buf {
-		tb.Byte(b)
-	}
-}
-
-// vppLineMatchesSPI reports whether the remainder of a `[N] ...` line from
-// `show ipsec sa` carries ` spi <dec> (0x<hex>)` where both the decimal and
-// hexadecimal values equal spi (accepting both VPP's 8-digit zero-padded
-// `0x%08x` and unpadded `0x%x`).
-func vppLineMatchesSPI(after string, spi uint32) bool {
-	var tb textbuf.Buffer
-	tb.Str(" spi ").Uint32(spi).Str(" (0x")
-	_, rest, ok := strings.Cut(after, tb.String())
-	if !ok {
-		return false
-	}
-	hexField, _, hasClose := strings.Cut(rest, ")")
-	if !hasClose {
-		return false
-	}
-	if hexField == "" {
-		return false
-	}
-	parsed, err := strconv.ParseUint(hexField, 16, 32)
-	if err != nil {
-		return false
-	}
-	return parsed == uint64(spi)
-}
-
-// findVPPSAIndexBySPI locates the VPP runtime SA index (the decimal N in
-// "[N] ... spi <dec> (0x<hex>)") for spi in `show ipsec sa` output. It fails
-// closed when spi is zero, absent, malformed, or matched by more than one SA.
 func findVPPSAIndexBySPI(summary string, spi uint32) (string, error) {
-	if spi == 0 {
-		return "", errors.New("show ipsec sa lookup requires a non-zero SPI")
-	}
-	var label textbuf.Buffer
-	label.Str("spi ").Uint32(spi).Str(" (0x")
-	appendHexUint32Padded(&label, spi)
-	spiLabel := label.Byte(')').String()
-	foundIndex := ""
-	for line := range strings.SplitSeq(summary, "\n") {
-		trimmed := strings.TrimSpace(line)
-		rest, hasOpen := strings.CutPrefix(trimmed, "[")
-		if !hasOpen {
-			continue
-		}
-		indexField, after, hasClose := strings.Cut(rest, "]")
-		if !hasClose {
-			continue
-		}
-		if _, err := strconv.ParseUint(indexField, 10, 32); err != nil {
-			continue
-		}
-		if !vppLineMatchesSPI(after, spi) {
-			continue
-		}
-		if foundIndex != "" {
-			return "", errors.New(tbDetail("show ipsec sa matched multiple SAs for ", spiLabel))
-		}
-		foundIndex = indexField
-	}
-	if foundIndex == "" {
-		return "", errors.New(tbDetail("show ipsec sa has no SA for ", spiLabel))
-	}
-	return foundIndex, nil
+	return ipsecguest.FindVPPSAIndexBySPI(summary, spi)
 }
 
 // parseVPPOutboundSACounters parses the per-SA counters VPP v26.06

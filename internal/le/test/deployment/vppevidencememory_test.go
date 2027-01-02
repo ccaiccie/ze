@@ -466,7 +466,7 @@ func TestWireTrafficReadsESPInUDP(t *testing.T) {
 	}
 	wantFault(t, wireEncryptedFault(&wire, 1), "WireGuard from VPP")
 	for _, want := range []string{"ESP: 1 from VPP, 2 to VPP, 3 of them in UDP", "WireGuard: 0 from VPP", "other: " + ike} {
-		if evidence := wire.evidence(); !strings.Contains(evidence, want) {
+		if evidence := wire.Evidence(); !strings.Contains(evidence, want) {
 			t.Errorf("the evidence has no %q:\n%s", want, evidence)
 		}
 	}

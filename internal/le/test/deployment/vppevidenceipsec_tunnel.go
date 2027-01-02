@@ -24,7 +24,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,6 +31,7 @@ import (
 
 	"github.com/ze-software/ze/internal/core/textbuf"
 	"github.com/ze-software/ze/internal/le/interoplab"
+	"github.com/ze-software/ze/internal/le/test/deployment/ipsecguest"
 )
 
 const (
@@ -47,8 +47,6 @@ const (
 	ipsecTunnelNSWire     = "ipsec-wire"
 	ipsecTunnelWireIf     = "ipsec-wire0"
 	ipsecTunnelWireBridge = "ipsec-br"
-	// ipMaster is the word of ip(8) that names the bridge of a link.
-	ipMaster = "master"
 
 	ipsecTunnelNSLan      = "ipsec-lan"
 	ipsecTunnelNSPeer     = "ipsec-peer"
@@ -111,23 +109,11 @@ var (
 	ipsecTunnelXFRMSPIRe     = regexp.MustCompile(`\bspi\s+0x([0-9a-fA-F]+)\b`)
 	ipsecTunnelXFRMBytesRe   = regexp.MustCompile(`(\d+)\(bytes\)`)
 	ipsecTunnelXFRMPacketsRe = regexp.MustCompile(`(\d+)\(packets\)`)
-	vppSALineRe              = regexp.MustCompile(`^\s*\[(\d+)\] sa \d+ `)
-	ipsecTunnelPingRecvRe    = regexp.MustCompile(`(\d+)\s+packets transmitted,\s+(\d+)\s+(?:packets\s+)?received`)
 )
 
 // ipsecTunnelShowSA holds the parsed established peer and Child SA summary from
 // `show vpn ipsec | json`.
-type ipsecTunnelShowSA struct {
-	PeerName      string
-	State         string
-	InboundSPI    uint32
-	OutboundSPI   uint32
-	CountersKnown bool
-	PacketsIn     uint64
-	PacketsOut    uint64
-	BytesIn       uint64
-	BytesOut      uint64
-}
+type ipsecTunnelShowSA = ipsecguest.ShowSA
 
 // ipsecTunnelDataplaneSA holds one decoded SA row from
 // `show vpn ipsec dataplane sa | json`.
@@ -522,63 +508,11 @@ func vppChecksPass(checks []VPPCheck) bool {
 	return finishVPPScenario("", checks).Verdict == VPPProofPass
 }
 
-// ipsecTunnelPortsCLI is what VPP runs as it starts. Its ports are TAP devices.
-func ipsecTunnelPortsCLI() string {
-	return joined("create tap id 51 host-if-name ", ipsecTunnelLanHostIf, "\n",
-		"create tap id 52 host-if-name ", ipsecTunnelWanHostIf, "\n")
-}
+func ipsecTunnelPortsCLI() string { return ipsecguest.PortsCLI() }
 
-// ipsecTunnelFarLinks makes the three namespaces, the cable from the bridge to the
-// peer, and the addresses of the peer.
-func ipsecTunnelFarLinks() [][]string {
-	return slices.Concat([][]string{
-		{"ip", ipNetns, ipAdd, ipsecTunnelNSLan},
-		{"ip", ipNetns, ipAdd, ipsecTunnelNSPeer},
-		{"ip", ipNetns, ipAdd, ipsecTunnelNSWire},
-		{"ip", ipLink, ipAdd, ipsecTunnelWireIf, ipNetns, ipsecTunnelNSWire, ipType, fwWaitIPVeth,
-			ipPeer, ipName, ipsecTunnelWanHostIf, ipNetns, ipsecTunnelNSPeer},
-		{"ip", "-n", ipsecTunnelNSWire, ipLink, ipAdd, ipsecTunnelWireBridge, ipType, "bridge"},
-		{"ip", "-n", ipsecTunnelNSWire, ipLink, ipSet, ipsecTunnelWireIf, ipMaster, ipsecTunnelWireBridge},
-		{"ip", "-n", ipsecTunnelNSWire, ipLink, ipSet, ipsecTunnelWireIf, "up"},
-		{"ip", "-n", ipsecTunnelNSWire, ipLink, ipSet, ipsecTunnelWireBridge, "up"},
-	}, ipsecTunnelPeerLinks())
-}
+func ipsecTunnelFarLinks() [][]string { return ipsecguest.BaseFarLinks() }
 
-// ipsecTunnelCableLinks plugs VPP's WAN cable into the bridge and its LAN cable into
-// the namespace of the LAN host.
-func ipsecTunnelCableLinks() [][]string {
-	return slices.Concat([][]string{
-		{"ip", ipLink, ipSet, ipsecTunnelWanHostIf, ipNetns, ipsecTunnelNSWire},
-		{"ip", "-n", ipsecTunnelNSWire, ipLink, ipSet, ipsecTunnelWanHostIf, ipMaster, ipsecTunnelWireBridge},
-		{"ip", "-n", ipsecTunnelNSWire, ipLink, ipSet, ipsecTunnelWanHostIf, "up"},
-	}, ipsecTunnelLanLinks())
-}
-
-// ipsecTunnelLanLinks moves the LAN end of VPP's tap51 into its namespace, and
-// gives it its address and its route.
-func ipsecTunnelLanLinks() [][]string {
-	return [][]string{
-		{"ip", ipLink, ipSet, ipsecTunnelLanHostIf, ipNetns, ipsecTunnelNSLan},
-		{"ip", "-n", ipsecTunnelNSLan, ipLink, ipSet, "lo", "up"},
-		{"ip", "-n", ipsecTunnelNSLan, ipAddr, fwWaitIPReplace, ipsecTunnelLanHostIP + "/24", ipDev, ipsecTunnelLanHostIf},
-		{"ip", "-n", ipsecTunnelNSLan, ipLink, ipSet, ipsecTunnelLanHostIf, "up"},
-		{"ip", "-n", ipsecTunnelNSLan, fwWaitIPRoute, fwWaitIPReplace, "0.0.0.0/0", fwWaitIPVia, ipsecTunnelLanVPPAddr, ipDev, ipsecTunnelLanHostIf},
-	}
-}
-
-// ipsecTunnelPeerLinks configures the peer's namespace, which MUST hold the
-// device ipsecTunnelWanHostIf already.
-func ipsecTunnelPeerLinks() [][]string {
-	return [][]string{
-		{"ip", "-n", ipsecTunnelNSPeer, ipLink, ipSet, "lo", "up"},
-		{"ip", "-n", ipsecTunnelNSPeer, ipAddr, fwWaitIPReplace, ipsecTunnelPeerAddr + "/24", ipDev, ipsecTunnelWanHostIf},
-		{"ip", "-n", ipsecTunnelNSPeer, ipLink, ipSet, ipsecTunnelWanHostIf, "up"},
-		{"ip", "-n", ipsecTunnelNSPeer, ipLink, ipAdd, ipsecTunnelDstHostIf, ipType, "dummy"},
-		{"ip", "-n", ipsecTunnelNSPeer, ipAddr, fwWaitIPReplace, ipsecTunnelPeerDstIP + "/24", ipDev, ipsecTunnelDstHostIf},
-		{"ip", "-n", ipsecTunnelNSPeer, ipLink, ipSet, ipsecTunnelDstHostIf, "up"},
-		{"ip", "-n", ipsecTunnelNSPeer, fwWaitIPRoute, fwWaitIPReplace, ipsecTunnelLanSubnet, fwWaitIPVia, ipsecTunnelGWAddr, ipDev, ipsecTunnelWanHostIf},
-	}
-}
+func ipsecTunnelCableLinks() [][]string { return ipsecguest.CableLinks() }
 
 // runLinkCommands runs the commands in order and stops at the first that fails.
 func (v *VPP) runLinkCommands(container string, commands [][]string) error {
@@ -901,15 +835,7 @@ func (v *VPP) ipsecTunnelTrafficDiagnostics(container string) string {
 
 // vppSAIndexes answers the N of each "[N] sa ..." line of `show ipsec sa`. VPP chooses N,
 // and it is not the number that ze gave the SA.
-func vppSAIndexes(summary string) []string {
-	var indexes []string
-	for line := range strings.Lines(summary) {
-		if match := vppSALineRe.FindStringSubmatch(line); match != nil {
-			indexes = append(indexes, match[1])
-		}
-	}
-	return indexes
-}
+func vppSAIndexes(summary string) []string { return ipsecguest.VPPSAIndexes(summary) }
 
 func keepIPsecSADiagLine(t string) bool {
 	if t == "" {
@@ -1003,109 +929,7 @@ func (v *VPP) verifyIPsecTunnelReadback(
 // When requireCounters is true, counters-known must be true, packets-in and
 // packets-out must be >= minPackets, and bytes-in and bytes-out must be > 0.
 func parseIPsecTunnelShowJSON(data []byte, peerName string, requireCounters bool, minPackets uint64) (ipsecTunnelShowSA, error) {
-	type childPayload struct {
-		InboundSPI    uint32  `json:"inbound-spi"`
-		OutboundSPI   uint32  `json:"outbound-spi"`
-		CountersKnown bool    `json:"counters-known"`
-		PacketsIn     *uint64 `json:"packets-in"`
-		PacketsOut    *uint64 `json:"packets-out"`
-		BytesIn       *uint64 `json:"bytes-in"`
-		BytesOut      *uint64 `json:"bytes-out"`
-	}
-	type saPayload struct {
-		PeerName string        `json:"peer-name"`
-		State    string        `json:"state"`
-		ChildSA  *childPayload `json:"child-sa"`
-	}
-	var rows []saPayload
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return ipsecTunnelShowSA{}, fmt.Errorf("decode show vpn ipsec JSON: %w", err)
-	}
-	if rows == nil {
-		return ipsecTunnelShowSA{}, errors.New("show vpn ipsec JSON must be an array, not null")
-	}
-
-	var matched *saPayload
-	for i := range rows {
-		if rows[i].PeerName != peerName {
-			continue
-		}
-		if matched != nil {
-			return ipsecTunnelShowSA{}, errors.New(tbDetail("show vpn ipsec JSON lists multiple entries for peer ", peerName))
-		}
-		matched = &rows[i]
-	}
-	if matched == nil {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("show vpn ipsec JSON has no entry for peer ", peerName))
-	}
-	if matched.State != "established" {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " state is ", matched.State, ", want established"))
-	}
-	if matched.ChildSA == nil {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " has no child-sa object"))
-	}
-	if matched.ChildSA.InboundSPI == 0 {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " child-sa has zero inbound-spi"))
-	}
-	if matched.ChildSA.OutboundSPI == 0 {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " child-sa has zero outbound-spi"))
-	}
-
-	out := ipsecTunnelShowSA{
-		PeerName:      matched.PeerName,
-		State:         matched.State,
-		InboundSPI:    matched.ChildSA.InboundSPI,
-		OutboundSPI:   matched.ChildSA.OutboundSPI,
-		CountersKnown: matched.ChildSA.CountersKnown,
-	}
-	if matched.ChildSA.PacketsIn != nil {
-		out.PacketsIn = *matched.ChildSA.PacketsIn
-	}
-	if matched.ChildSA.PacketsOut != nil {
-		out.PacketsOut = *matched.ChildSA.PacketsOut
-	}
-	if matched.ChildSA.BytesIn != nil {
-		out.BytesIn = *matched.ChildSA.BytesIn
-	}
-	if matched.ChildSA.BytesOut != nil {
-		out.BytesOut = *matched.ChildSA.BytesOut
-	}
-
-	if !requireCounters {
-		return out, nil
-	}
-	if !matched.ChildSA.CountersKnown {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " reports counters-known=false"))
-	}
-	if matched.ChildSA.PacketsIn == nil {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " reports null packets-in"))
-	}
-	if matched.ChildSA.PacketsOut == nil {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " reports null packets-out"))
-	}
-	if matched.ChildSA.BytesIn == nil {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " reports null bytes-in"))
-	}
-	if matched.ChildSA.BytesOut == nil {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " reports null bytes-out"))
-	}
-	if out.PacketsIn < minPackets {
-		var tb textbuf.Buffer
-		return ipsecTunnelShowSA{}, errors.New(tb.Str("peer ").Str(peerName).
-			Str(" packets-in=").Uint(out.PacketsIn).Str(", want >= ").Uint(minPackets).String())
-	}
-	if out.PacketsOut < minPackets {
-		var tb textbuf.Buffer
-		return ipsecTunnelShowSA{}, errors.New(tb.Str("peer ").Str(peerName).
-			Str(" packets-out=").Uint(out.PacketsOut).Str(", want >= ").Uint(minPackets).String())
-	}
-	if out.BytesIn == 0 {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " bytes-in is 0"))
-	}
-	if out.BytesOut == 0 {
-		return ipsecTunnelShowSA{}, errors.New(tbDetail("peer ", peerName, " bytes-out is 0"))
-	}
-	return out, nil
+	return ipsecguest.ParseShowJSON(data, peerName, requireCounters, minPackets)
 }
 
 // parseIPsecTunnelDataplaneSAJSON decodes `show vpn ipsec dataplane sa | json`
@@ -1588,23 +1412,11 @@ func verifyPeerXFRMCounters(output string, gwOutboundSPI, gwInboundSPI uint32, m
 // parsePingReceivedCount extracts the received echo reply count from Linux ping
 // summary output and fails closed when missing or unparseable.
 func parsePingReceivedCount(output string) (int, error) {
-	_, received, err := parsePingCounts(output)
-	return received, err
+	return ipsecguest.ParsePingReceivedCount(output)
 }
 
-// parsePingCounts extracts both counts of the summary line of Linux ping.
 func parsePingCounts(output string) (sent, received int, err error) {
-	match := ipsecTunnelPingRecvRe.FindStringSubmatch(output)
-	if match == nil {
-		return 0, 0, errors.New("ping output missing packets transmitted/received summary line")
-	}
-	if sent, err = strconv.Atoi(match[1]); err != nil {
-		return 0, 0, fmt.Errorf("parse ping transmitted count %q: %w", match[1], err)
-	}
-	if received, err = strconv.Atoi(match[2]); err != nil {
-		return 0, 0, fmt.Errorf("parse ping received count %q: %w", match[2], err)
-	}
-	return sent, received, nil
+	return ipsecguest.ParsePingCounts(output)
 }
 
 // vppIPsecCleanFault returns "" when `show ipsec sa` holds zero SAs and

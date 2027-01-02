@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/ze-software/ze/internal/core/textbuf"
-	testdeployment "github.com/ze-software/ze/internal/le/test/deployment"
+	"github.com/ze-software/ze/internal/le/test/deployment/ipsecguest"
 )
 
 const (
@@ -108,7 +108,7 @@ sudo systemctl stop ze.service
 as_ze ze config import --yes --name "$name" ` + vppUnitIPsecDir + `/import/candidate.conf
 sudo systemctl start ze.service
 for _i in $(seq 1 180); do
-  if ip link show dev ` + testdeployment.GuestTunnelWANPort + ` >/dev/null 2>&1; then
+  if ip link show dev ` + ipsecguest.GuestTunnelWANPort + ` >/dev/null 2>&1; then
     if as_ze ze show vpp 2>/dev/null | grep -qE '^connected +true'; then echo GATEWAY_RUNS; exit 0; fi
   fi
   sleep 0.5
@@ -119,7 +119,7 @@ exit 1`
 // vppUnitIPsecPeer puts charon into the namespace of the peer. Its links are there already.
 const vppUnitIPsecPeer = `set -e
 sudo install -d /etc/systemd/system/strongswan.service.d
-printf '[Service]\nNetworkNamespacePath=/run/netns/` + testdeployment.GuestTunnelPeerNamespace + `\n' | sudo tee /etc/systemd/system/strongswan.service.d/ze-lab.conf >/dev/null
+printf '[Service]\nNetworkNamespacePath=/run/netns/` + ipsecguest.GuestTunnelPeerNamespace + `\n' | sudo tee /etc/systemd/system/strongswan.service.d/ze-lab.conf >/dev/null
 sudo systemctl daemon-reload
 sudo systemctl start strongswan.service
 sudo swanctl --list-conns`
@@ -131,20 +131,20 @@ echo "=== ze doctor"; as_ze ze cli -c "show doctor" | head -n 80
 echo "=== tunnels"; as_ze ze cli -c "show vpn ipsec"
 echo "=== VPP"; sudo journalctl -u "$unit" --no-pager -n 20; sudo tail -n 20 /var/log/ze-vpp/vpp.log
 echo "=== the peer"; sudo journalctl -u strongswan.service --no-pager -n 30
-sudo ip -n ` + testdeployment.GuestTunnelPeerNamespace + ` xfrm policy; sudo ip -n ` + testdeployment.GuestTunnelPeerNamespace + ` -s xfrm state | grep -v -E 'enc|auth|aead'
+sudo ip -n ` + ipsecguest.GuestTunnelPeerNamespace + ` xfrm policy; sudo ip -n ` + ipsecguest.GuestTunnelPeerNamespace + ` -s xfrm state | grep -v -E 'enc|auth|aead'
 echo "=== the guest"; ls -ld /perm /perm/ze; systemctl --no-pager --failed; free -m; ip -br addr`
 
 // vppUnitIPsec is one guest with the tunnel. NOT safe for concurrent use.
 type vppUnitIPsec struct {
 	run     *Run
 	session dockerLabSession
-	tunnel  *testdeployment.GuestTunnel
+	tunnel  *ipsecguest.GuestTunnel
 }
 
 // proveVPPUnitIPsec sets up the tunnel, restarts ze as planned and then kills it. It answers one
 // row for each, also when the guest itself fails: the row then carries that failure.
 func (r *Run) proveVPPUnitIPsec(ctx context.Context, session dockerLabSession, deb []byte) []DebianCheckReport {
-	guest := &vppUnitIPsec{run: r, session: session, tunnel: &testdeployment.GuestTunnel{}}
+	guest := &vppUnitIPsec{run: r, session: session, tunnel: &ipsecguest.GuestTunnel{}}
 	observed, err := guest.setUp(ctx, deb)
 	rows := []DebianCheckReport{guest.row(ctx, vppUnitIPsecSetup, observed, err)}
 	if err != nil {
@@ -265,7 +265,7 @@ func (g *vppUnitIPsec) awaitTunnel(ctx context.Context, vpp string, judge func(a
 	// The first line is the process of VPP and its start time, in clock ticks after the boot.
 	script := vppUnitZeHelpers + `v=$(vpp_pid)
 echo "$v $(cut -d ' ' -f 22 "/proc/$v/stat" 2>/dev/null)"
-as_ze ze cli -c ` + shellQuote(testdeployment.GuestTunnelShowCommand) + ` || true`
+as_ze ze cli -c ` + shellQuote(ipsecguest.GuestTunnelShowCommand) + ` || true`
 	deadline := g.run.ops.Now().Add(vppUnitIPsecTunnelWait)
 	for {
 		answer, err := g.session.remote(ctx, script, nil)
@@ -327,7 +327,7 @@ func (g *vppUnitIPsec) restart(ctx context.Context, phase, command string) (stri
 	}
 
 	moments, commandErr := g.shell(ctx, "end ze and wait for the next one", vppUnitIPsecRestartScript(command))
-	at, momentsErr := testdeployment.ParseGuestRestart(moments)
+	at, momentsErr := ipsecguest.ParseGuestRestart(moments)
 	failure := errors.Join(commandErr, momentsErr)
 	if failure == nil {
 		failure = g.comesBack(ctx, vpp)
@@ -354,15 +354,15 @@ func (g *vppUnitIPsec) comesBack(ctx context.Context, vpp string) error {
 		return fmt.Errorf("after the restart: %w", err)
 	}
 	doctor, err := g.shell(ctx, "ask ze for its findings", vppUnitZeHelpers+
-		"as_ze ze cli -c "+shellQuote(testdeployment.GuestTunnelDoctorCommand)+" || true") // A finding can set the exit status.
+		"as_ze ze cli -c "+shellQuote(ipsecguest.GuestTunnelDoctorCommand)+" || true") // A finding can set the exit status.
 	if err != nil {
 		return err
 	}
-	spd, err := g.shell(ctx, "ask VPP for its IPsec rules", vppUnitVPPScript(testdeployment.GuestTunnelSPDCommand))
+	spd, err := g.shell(ctx, "ask VPP for its IPsec rules", vppUnitVPPScript(ipsecguest.GuestTunnelSPDCommand))
 	if err != nil {
 		return err
 	}
-	sas, err := g.shell(ctx, "ask VPP for its SAs", vppUnitVPPScript(testdeployment.GuestTunnelSACommand))
+	sas, err := g.shell(ctx, "ask VPP for its SAs", vppUnitVPPScript(ipsecguest.GuestTunnelSACommand))
 	if err != nil {
 		return err
 	}

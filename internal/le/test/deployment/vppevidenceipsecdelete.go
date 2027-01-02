@@ -43,13 +43,13 @@ func parseDeletedTunnelWire(packets string) deletedTunnelWire {
 			wire.controlIn++
 			continue
 		}
-		wire.traffic.add(line)
+		wire.traffic.Add(line)
 	}
 	return wire
 }
 
 func (w *deletedTunnelWire) evidence() string {
-	return tbDetail("control: ", strconv.Itoa(w.controlOut), " from VPP, ", strconv.Itoa(w.controlIn), " to VPP\n", w.traffic.evidence())
+	return tbDetail("control: ", strconv.Itoa(w.controlOut), " from VPP, ", strconv.Itoa(w.controlIn), " to VPP\n", w.traffic.Evidence())
 }
 
 // deletedTunnelFault judges the cable once VPP holds no IPsec rule any more. VPP then judges no

@@ -113,11 +113,11 @@ func (m *memoryTunnels) judgeEachEntry() (VPPCheck, error) {
 		return VPPCheck{}, errors.New(tbDetail("the lab: ", err.Error(), ": ", text))
 	}
 	if fault := skippedEntryFault(&wire, received); fault != "" {
-		return m.fail(memoryCheckEachEntry, fault, tbDetail(all, "\n", text, "\n", wire.evidence())), nil
+		return m.fail(memoryCheckEachEntry, fault, tbDetail(all, "\n", text, "\n", wire.Evidence())), nil
 	}
 	return passVPPCheck(memoryCheckEachEntry, tbDetail("VPP encrypted each packet by the tunnel entry at place ", strconv.Itoa(position),
 		" of its outbound list, which is in one group of four with an earlier entry of the same addresses and another protocol"),
-		tailLines(wire.evidence())...), nil
+		tailLines(wire.Evidence())...), nil
 }
 
 // zeComesBack starts a new ze, on the same configuration, beside the VPP of the ze that
@@ -187,13 +187,13 @@ func (m *memoryTunnels) addReturnWire(result *VPPCheck, wire *wireTraffic) VPPCh
 	fault := returnWireFault(wire, passed)
 	if fault == "" {
 		answer := *result
-		answer.Evidence = append(answer.Evidence, tailLines(wire.evidence())...)
+		answer.Evidence = append(answer.Evidence, tailLines(wire.Evidence())...)
 		return answer
 	}
 	if !passed {
 		fault = tbDetail(fault, ". Also: ", result.Detail)
 	}
-	return m.fail(result.Check, fault, tbDetail(strings.Join(result.Evidence, "\n"), "\n", wire.evidence()))
+	return m.fail(result.Check, fault, tbDetail(strings.Join(result.Evidence, "\n"), "\n", wire.Evidence()))
 }
 
 // judgeReturn starts the new ze and judges everything but the cable.

@@ -19,6 +19,7 @@ import (
 
 	"github.com/ze-software/ze/internal/core/programbundle"
 	"github.com/ze-software/ze/internal/core/textbuf"
+	"github.com/ze-software/ze/internal/le/test/deployment/ipsecguest"
 )
 
 const (
@@ -28,13 +29,9 @@ const (
 	startCheckRefused  = "refused"
 	moduleMissingCode  = "doctor-vpp-module-missing"
 	openSSLEngine      = "openssl"
-	wireESPPrefix      = "ESP("
-	wireESPInUDPPrefix = "UDP-encap: ESP("
 	vppDirectionRx     = "rx"
 	vppDirectionTx     = "tx"
 	startTimeFieldStat = 22
-	// wireOtherLinesMax bounds the packets of neither tunnel that a report shows.
-	wireOtherLinesMax = 20
 )
 
 var (
@@ -43,11 +40,6 @@ var (
 	terminalColorRe      = regexp.MustCompile("\x1b\\[[0-9;]*m")
 	// VPP names a WireGuard interface by a number that VPP chooses.
 	vppWireGuardNameRe = regexp.MustCompile(`^wg\d+$`)
-
-	// The two protected networks are 10.151.0.0/16 and 10.152.0.0/16. On the cable
-	// they appear only inside an encrypted packet, which tcpdump cannot show.
-	wireInnerAddressRe = regexp.MustCompile(`\b10\.15[12]\.\d{1,3}\.\d{1,3}`)
-	wirePacketRe       = regexp.MustCompile(`^IP (\S+) > (\S+): (.*)$`)
 )
 
 // memoryStartFiles is what the lab read about the VPP that runs.
@@ -474,158 +466,27 @@ func withoutReadlinkFault(checkText, refusal string, bundled []string) string {
 	return ""
 }
 
-// wireTraffic counts the IPv4 packets on the cable between VPP and its peer. Out is
-// from VPP to the peer. A clear packet shows an address of a protected network.
-type wireTraffic struct {
-	ESPOut       int
-	ESPIn        int
-	WireGuardOut int
-	WireGuardIn  int
-	ClearOut     int
-	ClearIn      int
-	// ESPInUDP is how many of the ESP packets were inside UDP.
-	ESPInUDP int
-	// ClearLines holds the first clear packets.
-	ClearLines []string
-	// OtherLines holds the first packets of neither tunnel, such as those of IKE.
-	OtherLines []string
+type wireTraffic = ipsecguest.WireTraffic
+
+func parseWireTraffic(output string) wireTraffic { return ipsecguest.ParseWireTraffic(output) }
+
+func wireEncryptedFault(wire *wireTraffic, packets int) string {
+	return ipsecguest.WireEncryptedFault(wire, packets)
 }
 
-// evidence answers the counts, the clear packets and the first other ones, so that
-// a failure shows what the cable carried in place of a tunnel.
-func (w *wireTraffic) evidence() string {
-	var tb textbuf.Buffer
-	tb.Str("ESP: ").Int(int64(w.ESPOut)).Str(" from VPP, ").Int(int64(w.ESPIn)).Str(" to VPP, ").
-		Int(int64(w.ESPInUDP)).Str(" of them in UDP\nWireGuard: ").Int(int64(w.WireGuardOut)).Str(" from VPP, ").
-		Int(int64(w.WireGuardIn)).Str(" to VPP\ncleartext: ").Int(int64(w.ClearOut)).Str(" from VPP, ").
-		Int(int64(w.ClearIn)).Str(" to VPP")
-	for _, line := range w.OtherLines {
-		tb.Str("\nother: ").Str(line)
-	}
-	for _, line := range w.ClearLines[:min(len(w.ClearLines), wireOtherLinesMax)] {
-		tb.Str("\ncleartext: ").Str(line)
-	}
-	return tb.String()
-}
-
-// parseWireTraffic reads the output of `tcpdump -n -t -r <file>`. IKE chooses between
-// plain ESP and ESP inside UDP port 4500 by what it finds out about NAT, and both are
-// encrypted, so both count as ESP. IKE on that port is "NONESP-encap" and does not.
-func parseWireTraffic(output string) wireTraffic {
-	var wire wireTraffic
-	for line := range strings.Lines(output) {
-		wire.add(strings.TrimSpace(line))
-	}
-	return wire
-}
-
-// add counts one packet, as tcpdump prints it without a time.
-func (w *wireTraffic) add(line string) {
-	packet := wirePacketRe.FindStringSubmatch(line)
-	if packet == nil {
-		return
-	}
-	source, rest := packet[1], packet[3]
-	if wireInnerAddressRe.MatchString(line) {
-		w.addClear(source, line)
-		return
-	}
-	if strings.HasPrefix(rest, wireESPPrefix) {
-		countWirePacket(source, &w.ESPOut, &w.ESPIn)
-		return
-	}
-	if strings.HasPrefix(rest, wireESPInUDPPrefix) {
-		w.ESPInUDP++
-		countWirePacket(source, &w.ESPOut, &w.ESPIn)
-		return
-	}
-	if strings.HasSuffix(source, "."+memoryWGPort) {
-		countWirePacket(source, &w.WireGuardOut, &w.WireGuardIn)
-		return
-	}
-	if len(w.OtherLines) < wireOtherLinesMax {
-		w.OtherLines = append(w.OtherLines, line)
-	}
-}
+func wireControlFault(wire *wireTraffic) string { return ipsecguest.WireControlFault(wire) }
 
 // vppWireGuardNames answers the WireGuard interfaces that `show interface` lists,
 // under the names of VPP.
 func vppWireGuardNames(output string) []string {
 	var names []string
 	for line := range strings.Lines(output) {
-		// A line of a counter starts with a space and has no name.
 		name, _, _ := strings.Cut(line, " ")
 		if vppWireGuardNameRe.MatchString(strings.TrimSpace(name)) {
 			names = append(names, strings.TrimSpace(name))
 		}
 	}
 	return names
-}
-
-func (w *wireTraffic) addClear(source, line string) {
-	if len(w.ClearLines) < LogTailLines {
-		w.ClearLines = append(w.ClearLines, line)
-	}
-	for _, behindVPP := range []string{ipsecTunnelLanHostIP, memoryWGLanHostIP, ipsecTunnelGWAddr} {
-		if wireEndpoint(source, behindVPP) {
-			w.ClearOut++
-			return
-		}
-	}
-	w.ClearIn++
-}
-
-// countWirePacket counts a packet by the tunnel end that sent it. One from any
-// other address belongs to neither tunnel.
-func countWirePacket(source string, out, in *int) {
-	if wireEndpoint(source, ipsecTunnelGWAddr) {
-		*out++
-	}
-	if wireEndpoint(source, ipsecTunnelPeerAddr) {
-		*in++
-	}
-}
-
-// wireEndpoint reports whether tcpdump's word, with or without a port, is address.
-func wireEndpoint(word, address string) bool {
-	return word == address || strings.HasPrefix(word, address+".")
-}
-
-// wireEncryptedFault judges that the cable carried packets of both tunnels both ways
-// and no packet of a protected network in the clear.
-func wireEncryptedFault(wire *wireTraffic, packets int) string {
-	var tb textbuf.Buffer
-	if wire.ClearOut+wire.ClearIn > 0 {
-		return tb.Str("cleartext on the cable: ").Int(int64(wire.ClearOut)).Str(" packets from VPP and ").
-			Int(int64(wire.ClearIn)).Str(" to VPP").String()
-	}
-	for _, one := range []struct {
-		name  string
-		count int
-	}{
-		{"ESP from VPP", wire.ESPOut},
-		{"ESP to VPP", wire.ESPIn},
-		{"WireGuard from VPP", wire.WireGuardOut},
-		{"WireGuard to VPP", wire.WireGuardIn},
-	} {
-		if one.count < packets {
-			return tb.Str("the cable carried ").Int(int64(one.count)).Str(" packets of ").Str(one.name).
-				Str(", want at least ").Int(int64(packets)).String()
-		}
-	}
-	return ""
-}
-
-// wireControlFault judges the packets that were sent in the clear on purpose. When
-// the capture does not show them both ways, it cannot show a leak either.
-func wireControlFault(wire *wireTraffic) string {
-	if wire.ClearOut == 0 {
-		return "the capture misses a cleartext packet from VPP that was sent on purpose, so it would miss a leak"
-	}
-	if wire.ClearIn == 0 {
-		return "the capture misses a cleartext packet to VPP that was sent on purpose, so it would miss a leak"
-	}
-	return ""
 }
 
 // wireGuardTransfer reads `wg show <device> transfer` for the one peer key.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	testdeployment "github.com/ze-software/ze/internal/le/test/deployment"
+	"github.com/ze-software/ze/internal/le/test/deployment/ipsecguest"
 )
 
 // VALIDATES: a failed IPsec check fails the report of a guest whose other checks all passed, and
@@ -42,7 +42,7 @@ func TestVPPUnitIPsecScriptsParse(t *testing.T) {
 	if err != nil {
 		t.Skip("no bash on this host")
 	}
-	guest := &vppUnitIPsec{tunnel: &testdeployment.GuestTunnel{}}
+	guest := &vppUnitIPsec{tunnel: &ipsecguest.GuestTunnel{}}
 	const capture = vppUnitIPsecDir + "/wire-restart.pcap"
 	for name, script := range map[string]string{
 		"packages":  vppUnitIPsecPackages,
@@ -53,7 +53,7 @@ func TestVPPUnitIPsecScriptsParse(t *testing.T) {
 		"restart":   vppUnitIPsecRestartScript(vppUnitIPsecRestartCommand),
 		"kill":      vppUnitIPsecRestartScript(vppUnitIPsecKillCommand),
 		"read":      vppUnitIPsecReadScript("restart", guest.tunnel.ReadCapture(capture)),
-		"VPP":       vppUnitVPPScript(testdeployment.GuestTunnelSACommand),
+		"VPP":       vppUnitVPPScript(ipsecguest.GuestTunnelSACommand),
 		"diagnosis": vppUnitIPsecDiagnosis,
 	} {
 		t.Run(name, func(t *testing.T) {

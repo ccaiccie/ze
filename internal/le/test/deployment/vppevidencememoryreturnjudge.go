@@ -6,13 +6,12 @@
 package testdeployment
 
 import (
-	"encoding/json"
 	"errors"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/ze-software/ze/internal/core/textbuf"
+	"github.com/ze-software/ze/internal/le/test/deployment/ipsecguest"
 )
 
 const (
@@ -21,140 +20,24 @@ const (
 	spdLookupGroup = 4
 
 	// The first and the last address of ipsecTunnelLanSubnet, as VPP prints the range.
-	ipsecTunnelLanFirst = "10.151.1.0"
-	ipsecTunnelLanLast  = "10.151.1.255"
+	ipsecTunnelLanFirst = ipsecguest.LANFirst
+	ipsecTunnelLanLast  = ipsecguest.LANLast
 )
 
-// spdConflictCodes are the two codes of internal/component/ike/engine/register_doctor_codes.go
-// under which ze reports that it has no SPD on the WAN interface. A ze from before its SPD
-// had a fixed number reports the refusal of VPP under the second one.
-var spdConflictCodes = []string{"doctor-ipsec-spd-interface-conflict", "doctor-ipsec-spd-interface-unresolvable"}
+var spdConflictCodes = ipsecguest.SPDConflictCodes
 
-var (
-	vppSPDHeadRe    = regexp.MustCompile(`^spd (\d+)\b`)
-	vppSPDBindingRe = regexp.MustCompile(`^(\d+) -> (\S+)$`)
-)
+func spdConflictFault(doctor string) string { return ipsecguest.SPDConflictFault(doctor) }
 
-// spdConflictFault answers a fault when `show doctor` reports that the new ze has no SPD
-// on the WAN interface, and adds what ze says about it. An answer without one of the codes
-// is no proof that there is no conflict: that is noSPDConflictFault.
-func spdConflictFault(doctor string) string {
-	for _, code := range spdConflictCodes {
-		if !strings.Contains(doctor, code) {
-			continue
-		}
-		return tbDetail("the IPsec rules of the new ze are not in force. VPP takes one SPD (the list of IPsec rules) for each interface, ",
-			"and refuses the one of the new ze while ", ipsecTunnelWanVPPIf, " holds the SPD of the ze that was killed. ",
-			"No IPsec tunnel comes up until VPP restarts. Ze reports ", code, ": ", doctorMessage(doctor, code))
-	}
-	return ""
-}
+func noSPDConflictFault(doctor string) string { return ipsecguest.NoSPDConflictFault(doctor) }
 
-// doctorMessage answers the message of the finding with code. A finding without one is
-// said to have none, because the code alone is the fault.
-func doctorMessage(doctor, code string) string {
-	var answer any
-	if err := json.Unmarshal([]byte(doctor), &answer); err != nil {
-		return "(the answer of `show doctor` is no JSON)"
-	}
-	if message := findDoctorMessage(answer, code); message != "" {
-		return message
-	}
-	return "(no message)"
-}
-
-// findDoctorMessage walks the decoded answer. Its depth is that of the answer of ze.
-func findDoctorMessage(node any, code string) string {
-	switch value := node.(type) {
-	case []any:
-		for _, one := range value {
-			if message := findDoctorMessage(one, code); message != "" {
-				return message
-			}
-		}
-	case map[string]any:
-		if value["code"] == code {
-			message, _ := value["message"].(string)
-			return message
-		}
-		for _, one := range value {
-			if message := findDoctorMessage(one, code); message != "" {
-				return message
-			}
-		}
-	}
-	return ""
-}
-
-// noSPDConflictFault judges that `show doctor` answered, and reports no conflict.
-func noSPDConflictFault(doctor string) string {
-	if fault := spdConflictFault(doctor); fault != "" {
-		return fault
-	}
-	if !json.Valid([]byte(doctor)) {
-		return "`show doctor` gave no JSON, so nobody knows whether ze reports a conflict"
-	}
-	return ""
-}
-
-// tunnelBackFault reads `show vpn ipsec` of the new ze. Its tunnel MUST have SAs of its
-// own: those of old belong to an IKE session that ended with the ze that was killed.
 func tunnelBackFault(old ipsecTunnelShowSA, raw []byte) (ipsecTunnelShowSA, string) {
-	now, err := parseIPsecTunnelShowJSON(raw, ipsecTunnelGWPeerName, false, 0)
-	if err != nil {
-		return ipsecTunnelShowSA{}, err.Error()
-	}
-	if now.InboundSPI == old.InboundSPI {
-		return ipsecTunnelShowSA{}, "the new ze reports the inbound SA of the ze that was killed"
-	}
-	if now.OutboundSPI == old.OutboundSPI {
-		return ipsecTunnelShowSA{}, "the new ze reports the outbound SA of the ze that was killed"
-	}
-	return now, ""
+	return ipsecguest.TunnelBackFault(old, raw)
 }
 
-// oneSPDFault judges that `show ipsec all` holds one SPD, bound to the WAN interface and
-// to no other. Any number will do, and both places must have the same one.
-func oneSPDFault(all string) string {
-	var numbers, bindings []string
-	bound := ""
-	for line := range strings.Lines(all) {
-		line = strings.TrimSpace(line)
-		if head := vppSPDHeadRe.FindStringSubmatch(line); head != nil {
-			numbers = append(numbers, head[1])
-			continue
-		}
-		if binding := vppSPDBindingRe.FindStringSubmatch(line); binding != nil {
-			bindings = append(bindings, line)
-			if binding[2] == ipsecTunnelWanVPPIf {
-				bound = binding[1]
-			}
-		}
-	}
-	if len(numbers) != 1 {
-		return tbDetail("VPP holds ", strconv.Itoa(len(numbers)), " SPDs (", strings.Join(numbers, ", "), "), want the one of ze")
-	}
-	if len(bindings) != 1 {
-		return tbDetail("VPP binds ", strconv.Itoa(len(bindings)), " interfaces to an SPD (", strings.Join(bindings, ", "), "), want ", ipsecTunnelWanVPPIf, " alone")
-	}
-	if bound != numbers[0] {
-		return tbDetail("VPP holds the SPD ", numbers[0], " and the binding ", bindings[0], ", want that SPD on ", ipsecTunnelWanVPPIf)
-	}
-	return ""
-}
+func oneSPDFault(all string) string { return ipsecguest.OneSPDFault(all) }
 
-// tunnelSAsOnlyFault judges that `show ipsec sa` holds the two SAs of tunnel and no other.
-// Another one is an SA of the ze that was killed, and its key is still in VPP.
 func tunnelSAsOnlyFault(summary string, tunnel *ipsecTunnelShowSA) string {
-	for _, spi := range []uint32{tunnel.OutboundSPI, tunnel.InboundSPI} {
-		if _, err := findVPPSAIndexBySPI(summary, spi); err != nil {
-			return err.Error()
-		}
-	}
-	if held := len(vppSAIndexes(summary)); held != 2 {
-		return tbDetail("VPP holds ", strconv.Itoa(held), " SAs, want the two of the new tunnel: an SA of the ze that was killed is still there")
-	}
-	return ""
+	return ipsecguest.TunnelSAsOnlyFault(summary, tunnel)
 }
 
 // returnWireFault judges the cable from before the new ze started until its tunnel was
