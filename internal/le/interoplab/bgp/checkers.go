@@ -913,7 +913,7 @@ var scenarioOperations = map[string][]operation{
 		{kind: opWaitContains, peer: "ze", command: zeCommand("show system bad-packets"), contains: []string{srv6IneligibleInjectorAddress, "l2vpn/evpn", "session-reset", malformedEVPNKeyRouteHex}, timeout: 120 * time.Second},
 		{kind: opWaitLogContains, peer: "ze", contains: []string{"RFC 7606 session-reset", malformedEVPNKeyRouteHex}, timeout: 30 * time.Second},
 		{kind: opWaitJSONFields, peer: "ze", command: zeCommand("show bgp peer | limit ip " + srv6IneligibleInjectorAddress), fields: map[string]string{zeFieldConnectionsDropped: "1"}, timeout: 30 * time.Second},
-		{kind: opRequireAbsent, peer: peerGoBGP, command: []string{cmdGoBGP, gobgpGlobal, gobgpRIB, "-a", gobgpFamilyEVPN, "-j"}, absent: []string{"10.1.2.0", "05220000"}, proof: []string{"["}},
+		{kind: opRequireAbsent, peer: peerGoBGP, command: []string{cmdGoBGP, gobgpGlobal, gobgpRIB, "-a", gobgpFamilyEVPN, "-j"}, absent: []string{"10.1.2.0", "05220000"}, proof: []string{"{"}},
 		{kind: opGoBGPSession, argument: zeLabAddress},
 		{kind: opRequireJSONFields, peer: "ze", command: zeCommand("show bgp peer | limit ip " + gobgpLabAddress), fields: map[string]string{zeFieldConnectionsEstablished: "1", zeFieldConnectionsDropped: "0"}},
 	},
