@@ -339,7 +339,7 @@ func TestVRRPSnapshotsDoNotHoldTheReceivePath(t *testing.T) {
 		shown <- len(eng.snapshots())
 	}()
 	<-started
-	time.Sleep(50 * time.Millisecond) // The show command is at the lock of the group by now.
+	time.Sleep(50 * time.Millisecond) // sleep(no-signal): eng.snapshots() emits no signal when it blocks on in.mu; wait briefly before TryLock checks eng.mu is free
 	free := false
 	for range 100 {
 		if eng.mu.TryLock() {

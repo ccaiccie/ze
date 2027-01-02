@@ -690,7 +690,7 @@ func TestVRRPEventsDoNotSlowTheRetryOfADriver(t *testing.T) {
 		if !r.clk.AwaitTimers(timers, keeperDeadline) {
 			t.Fatalf("fewer than %d timers are armed", timers)
 		}
-		// The worker arms the retry again right after the rest, and the old one still counts.
+		// sleep(no-signal): the worker arms the retry again right after the rest without emitting an event, and the old one still counts.
 		time.Sleep(5 * time.Millisecond)
 		r.clk.Add(time.Second)
 	}

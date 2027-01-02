@@ -490,7 +490,7 @@ func TestDeviceWorkerWakes(t *testing.T) {
 		loadedFor(t, "enp9s0")
 		card.is("enp10s0")
 		worker.lookSoon()
-		time.Sleep(50 * time.Millisecond) // A worker with no rest loads within this time.
+		time.Sleep(50 * time.Millisecond) // sleep(no-signal): a worker in rest emits no event; observe no reload for 50ms before lookAfterCommit
 		assert.Equal(t, "enp9s0", uplinkDevice(), "the second event waits for the end of the rest")
 		worker.lookAfterCommit() // Red when the end of a commit shares the slot of the events.
 		loadedFor(t, "enp10s0")
