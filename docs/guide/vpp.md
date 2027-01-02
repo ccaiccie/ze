@@ -1283,7 +1283,7 @@ fib {
 | `fib.vpp.table-id` | uint32 | `0` | The VPP table that holds the routes of the main (`default`) instance. `0` is the default VRF. `1000` to `1999` are refused, because Ze keeps these numbers for named [network instances](network-instances.md), which create and bind VPP IPv4/IPv6 FIB tables `1000..1999` via `ip_table_add_del` and `sw_interface_set_table`. A new `fib.vpp.table-id` takes effect when VPP next connects or Ze restarts. |
 | `fib.vpp.batch-size` | uint16 (`1..65535`) | `256` | Maximum number of coalesced route changes dispatched to VPP per writer lock hold. Rapid updates to the same prefix and table collapse within `batch-interval-ms`, and chunks of up to `batch-size` routes release the lock between chunks so `show fib vpp`, doctor checks, and synchronous MPLS label entries do not starve. Setting `1` dispatches each change immediately with no cross-emission accumulation. Changes apply live on commit without restarting VPP. |
 | `fib.vpp.batch-interval-ms` | uint16 (`1..60000` ms) | `10` | Maximum time in milliseconds to coalesce incoming route changes before dispatching a partial batch. The timer starts when the queue becomes non-empty and never resets on later arrivals. Ignored when `batch-size` is `1` and the queue is empty. Changes apply live on commit without restarting VPP. |
-| `fib.vpp.srv6.locator` | leafref (`/segment-routing/srv6/locator/name`) | unset | Optional selector naming which configured `segment-routing srv6 locator` prefix supplies local VPP binding SIDs. Optional when one locator is configured (auto-selected); required when multiple locators are configured. Changes apply live on commit without restarting VPP. <!-- source: internal/plugins/fib/vpp/yang/ze-fib-vpp-conf.yang -- augments /fib:fib --> <!-- source: internal/plugins/fib/vpp/batcher.go -- routeBatcher, coalesceChange --> <!-- source: internal/plugins/fib/vpp/srv6.go -- resolveActiveLocator --> |
+| `fib.vpp.srv6.locator` | leafref (`/routing/segment/srv6/locator/name`) | unset | Optional selector naming which configured `routing segment srv6 locator` prefix supplies local VPP binding SIDs. Optional when one locator is configured (auto-selected); required when multiple locators are configured. Changes apply live on commit without restarting VPP. <!-- source: internal/plugins/fib/vpp/yang/ze-fib-vpp-conf.yang -- augments /fib:fib --> <!-- source: internal/plugins/fib/vpp/batcher.go -- routeBatcher, coalesceChange --> <!-- source: internal/plugins/fib/vpp/srv6.go -- resolveActiveLocator --> |
 
 There is no `enabled` setting: the block being present is the switch, as for the
 other route writers. With `interface { backend vpp; }`, Ze also loads `fib-vpp`
@@ -1456,7 +1456,7 @@ same endpoints. `vppctl show interface` lists it. When a commit is refused for i
 
 The received egress Service SID is the policy's segment. Ze allocates a
 deterministic local binding SID (BSID) sequentially inside the active
-configured `segment-routing srv6 locator` prefix starting at host offset `1`
+configured `routing segment srv6 locator` prefix starting at host offset `1`
 (reserving host offset `0` and skipping the remote Service SID, owned policies,
 and live VPP policies), and shares the policy across prefixes using that SID.
 Replacement installs new steering before releasing the old policy; withdrawal
@@ -1465,18 +1465,20 @@ Service SIDs or install remote endpoint behaviors.
 
 Configure at least one local SRv6 locator prefix (canonical IPv6 `/16`..`/126`,
 disjoint and outside `::/96`, `::ffff:0:0/96`, `fe80::/10`, and `ff00::/8`).
-`fib-vpp` reads `segment-routing/srv6` via `ConfigReads`, so writing
-`segment-routing` on a Linux kernel router does not auto-load `fib-vpp`. The
+`fib-vpp` reads `routing/segment/srv6` via `ConfigReads`, so writing
+`routing segment` on a Linux kernel router does not auto-load `fib-vpp`. The
 `fib vpp` block needs `interface backend vpp`:
 
 ```ze
 vpp { enabled true; }
 interface { backend vpp; }
 
-segment-routing {
-  srv6 {
-    locator local {
-      prefix 2001:db8:96::/64;
+routing {
+  segment {
+    srv6 {
+      locator local {
+        prefix 2001:db8:96::/64;
+      }
     }
   }
 }
@@ -1498,11 +1500,11 @@ selects that sole locator automatically. When zero locators are configured,
 when multiple locators exist without `fib vpp srv6 locator`, or when the active
 locator prefix has no free binding SIDs, `fib-vpp` fails closed before writing
 durable state or calling VPP and reports the exact
-`set segment-routing srv6 locator ...` or `set fib vpp srv6 locator ...` fix in
+`set routing segment srv6 locator ...` or `set fib vpp srv6 locator ...` fix in
 `ze show doctor` under `doctor-fib-vpp-srv6-refused`. Withdrawals and
 SRv6-to-IP replacements still succeed without an active locator.
 
-Changes to `segment-routing srv6 locator` and `fib vpp srv6 locator` apply live
+Changes to `routing segment srv6 locator` and `fib vpp srv6 locator` apply live
 without restarting VPP or blocking commits. Existing confirmed policies from a
 former locator remain owned and keep forwarding (including across restarts),
 `ze show doctor` warns under `doctor-fib-vpp-srv6-former-locator` naming each

@@ -1,9 +1,10 @@
-// Design: docs/architecture/fib/fib-depth-4-srv6.md -- shared top-level SRv6 locator configuration
-// Related: register.go -- candidate verifier registration for segment-routing/srv6
-// Related: yang/ze-segment-routing-conf.yang -- top-level segment-routing YANG schema
+// Design: docs/architecture/fib/fib-depth-4-srv6.md -- shared SRv6 locator configuration
+// Related: register.go -- candidate verifier registration for routing/segment/srv6
+// Related: yang/ze-segment-routing-conf.yang -- routing segment YANG schema
 
-// Package segmentrouting parses and validates shared top-level Segment Routing
-// configuration, starting with SRv6 local locator prefixes.
+// Package segmentrouting parses and validates shared Segment Routing
+// configuration under routing { segment { ... } }, starting with SRv6 local
+// locator prefixes.
 package segmentrouting
 
 import (
@@ -15,18 +16,25 @@ import (
 	"github.com/ze-software/ze/internal/component/config"
 	"github.com/ze-software/ze/internal/core/configvalue"
 	"github.com/ze-software/ze/internal/core/opererr"
+	rt "github.com/ze-software/ze/internal/core/routingtable"
 	"github.com/ze-software/ze/internal/core/textbuf"
 )
 
 const (
-	// SectionRoot is the top-level YANG container name for Segment Routing.
-	SectionRoot = "segment-routing"
+	// RoutingRoot is the top-level YANG container name holding routing configuration.
+	RoutingRoot = rt.ConfigRoot
 
-	// SRv6Container is the SRv6 child container under segment-routing.
+	// SegmentContainer is the Segment Routing child container under routing.
+	SegmentContainer = "segment"
+
+	// SegmentSectionPath is the config path to routing/segment.
+	SegmentSectionPath = RoutingRoot + "/" + SegmentContainer
+
+	// SRv6Container is the SRv6 child container under routing/segment.
 	SRv6Container = "srv6"
 
 	// SRv6SectionPath is the config path delivered via ConfigReads for SRv6 settings.
-	SRv6SectionPath = SectionRoot + "/" + SRv6Container
+	SRv6SectionPath = SegmentSectionPath + "/" + SRv6Container
 
 	// MinPrefixBits is the shortest allowed SRv6 locator prefix length.
 	MinPrefixBits = 16
@@ -40,7 +48,7 @@ const (
 
 	locatorListKey    = "locator"
 	locatorPrefixLeaf = "prefix"
-	verifierName      = "segment-routing-srv6"
+	verifierName      = "routing-segment-srv6"
 	placeholderName   = "<name>"
 	placeholderPrefix = "<ipv6-prefix>"
 )
@@ -130,30 +138,46 @@ func ValidateLocatorPrefix(raw string) (netip.Prefix, error) {
 
 // ParseCandidate extracts and validates all active SRv6 locators from a
 // top-level configuration map (either a whole candidate tree from
-// Tree.ToPluginMap or a wrapped segment-routing/srv6 ConfigSection payload).
+// Tree.ToPluginMap or a wrapped routing/segment/srv6 ConfigSection payload).
 func ParseCandidate(candidate map[string]any) (LocatorSet, error) {
 	if len(candidate) == 0 {
 		return LocatorSet{}, nil
 	}
 	active := config.PluginConfigMap(candidate)
-	rawSR, present := active[SectionRoot]
-	// refuse-by-default: guards verifyCandidate -- a config with no segment-routing block declares no SRv6 locators
+	rawRouting, present := active[RoutingRoot]
+	// refuse-by-default: guards verifyCandidate -- a config with no routing block declares no SRv6 locators
 	if !present {
 		return LocatorSet{}, nil
 	}
-	if rawSR == nil {
+	if rawRouting == nil {
 		return LocatorSet{}, nil
 	}
-	srMap, ok := rawSR.(map[string]any)
+	routingMap, ok := rawRouting.(map[string]any)
 	if !ok {
 		return LocatorSet{}, locatorError(
-			"segment-routing configuration block is malformed",
-			"segment-routing must be a configuration container",
-			"set segment-routing srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
+			"routing configuration block is malformed",
+			"routing must be a configuration container",
+			"set routing segment srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
 		)
 	}
-	rawSRv6, present := srMap[SRv6Container]
-	// refuse-by-default: guards verifyCandidate -- a segment-routing block with no srv6 container declares no SRv6 locators
+	rawSegment, present := routingMap[SegmentContainer]
+	// refuse-by-default: guards verifyCandidate -- a routing block with no segment container declares no SRv6 locators
+	if !present {
+		return LocatorSet{}, nil
+	}
+	if rawSegment == nil {
+		return LocatorSet{}, nil
+	}
+	segmentMap, ok := rawSegment.(map[string]any)
+	if !ok {
+		return LocatorSet{}, locatorError(
+			"routing segment configuration block is malformed",
+			"routing segment must be a configuration container",
+			"set routing segment srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
+		)
+	}
+	rawSRv6, present := segmentMap[SRv6Container]
+	// refuse-by-default: guards verifyCandidate -- a routing segment block with no srv6 container declares no SRv6 locators
 	if !present {
 		return LocatorSet{}, nil
 	}
@@ -163,16 +187,16 @@ func ParseCandidate(candidate map[string]any) (LocatorSet, error) {
 	srv6Map, ok := rawSRv6.(map[string]any)
 	if !ok {
 		return LocatorSet{}, locatorError(
-			"segment-routing srv6 configuration block is malformed",
-			"segment-routing srv6 must be a configuration container",
-			"set segment-routing srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
+			"routing segment srv6 configuration block is malformed",
+			"routing segment srv6 must be a configuration container",
+			"set routing segment srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
 		)
 	}
 	return ParseSRv6Section(srv6Map)
 }
 
 // ParseSRv6Section parses and validates the locator list inside an unwrapped
-// segment-routing/srv6 container map. It validates every locator prefix and
+// routing/segment/srv6 container map. It validates every locator prefix and
 // refuses any pairwise overlapping prefixes.
 func ParseSRv6Section(section map[string]any) (LocatorSet, error) {
 	if len(section) == 0 {
@@ -188,9 +212,9 @@ func ParseSRv6Section(section map[string]any) (LocatorSet, error) {
 	}
 	if _, isMap := rawLocators.(map[string]any); !isMap {
 		return LocatorSet{}, locatorError(
-			"segment-routing srv6 locator list is malformed",
-			"segment-routing srv6 locator must be a keyed list of named locator entries",
-			"set segment-routing srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
+			"routing segment srv6 locator list is malformed",
+			"routing segment srv6 locator must be a keyed list of named locator entries",
+			"set routing segment srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
 		)
 	}
 
@@ -205,23 +229,23 @@ func ParseSRv6Section(section map[string]any) (LocatorSet, error) {
 		name, err := configvalue.EntryKey(entry.Key, entry.Fields)
 		if err != nil {
 			return LocatorSet{}, locatorError(
-				"segment-routing srv6 locator entry has an invalid list key",
+				"routing segment srv6 locator entry has an invalid list key",
 				err.Error(),
-				"set segment-routing srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
+				"set routing segment srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
 			)
 		}
 		if strings.TrimSpace(name) == "" {
 			return LocatorSet{}, locatorError(
-				"segment-routing srv6 locator name is empty",
+				"routing segment srv6 locator name is empty",
 				"every SRv6 locator must have a non-empty name",
-				"set segment-routing srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
+				"set routing segment srv6 locator "+placeholderName+" prefix "+placeholderPrefix,
 			)
 		}
 		if _, duplicate := byName[name]; duplicate {
 			return LocatorSet{}, locatorError(
 				locatorSubject(name)+" is defined more than once",
 				"each SRv6 locator name must be unique",
-				"delete segment-routing srv6 locator "+name,
+				"delete routing segment srv6 locator "+name,
 			)
 		}
 
@@ -384,10 +408,10 @@ func verifyCandidate(_, candidate map[string]any) error {
 
 func locatorSubject(name string) string {
 	if name == "" {
-		return "segment-routing srv6 locator"
+		return "routing segment srv6 locator"
 	}
 	var tb textbuf.Buffer
-	return tb.Str("segment-routing srv6 locator ").Str(name).String()
+	return tb.Str("routing segment srv6 locator ").Str(name).String()
 }
 
 func locatorFix(name, prefix string) string {
@@ -396,7 +420,7 @@ func locatorFix(name, prefix string) string {
 		target = placeholderName
 	}
 	var tb textbuf.Buffer
-	return tb.Str("set segment-routing srv6 locator ").Str(target).Str(" prefix ").Str(prefix).String()
+	return tb.Str("set routing segment srv6 locator ").Str(target).Str(" prefix ").Str(prefix).String()
 }
 
 func locatorError(problem, why, fix string) error {

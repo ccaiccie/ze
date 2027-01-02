@@ -120,10 +120,12 @@ const (
 // so the host needs no hugepage reservation. The main route table is in VPP
 // table 7: VPP's own default is table 0, so with table 0 the proof could not
 // tell whether VPP follows the table that Ze gives a policy.
-const vppSRv6ManagedConfig = `segment-routing {
-    srv6 {
-        locator local {
-            prefix ` + vppSRv6LocatorNet + `;
+const vppSRv6ManagedConfig = `routing {
+    segment {
+        srv6 {
+            locator local {
+                prefix ` + vppSRv6LocatorNet + `;
+            }
         }
     }
 }

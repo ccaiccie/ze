@@ -3300,16 +3300,17 @@ always `none`).
 
 <!-- source: internal/plugins/fib/dummy/show.go -- routeRows, counters -->
 
-## Segment Routing (`segment-routing`)
+## Segment Routing (`routing segment`)
 
-Configure local SRv6 locator prefixes under the top-level `segment-routing`
-container:
+Configure local SRv6 locator prefixes under `routing { segment { ... } }`:
 
 ```ze
-segment-routing {
-    srv6 {
-        locator local {
-            prefix 2001:db8:96::/64;
+routing {
+    segment {
+        srv6 {
+            locator local {
+                prefix 2001:db8:96::/64;
+            }
         }
     }
 }
@@ -3330,10 +3331,12 @@ locator is defined:
 interface {
     backend vpp;
 }
-segment-routing {
-    srv6 {
-        locator local {
-            prefix 2001:db8:96::/64;
+routing {
+    segment {
+        srv6 {
+            locator local {
+                prefix 2001:db8:96::/64;
+            }
         }
     }
 }
@@ -3346,10 +3349,10 @@ fib {
 }
 ```
 
-Configuring `segment-routing { srv6 { locator ... } }` alone does not load
+Configuring `routing { segment { srv6 { locator ... } } }` alone does not load
 `fib-vpp` on kernel-dataplane routers.
 
-<!-- source: internal/component/config/segmentrouting/yang/ze-segment-routing-conf.yang -- container segment-routing, container srv6, list locator -->
+<!-- source: internal/component/config/segmentrouting/yang/ze-segment-routing-conf.yang -- augment /rt:routing, container segment, container srv6, list locator -->
 <!-- source: internal/component/config/segmentrouting/locator.go -- ParseCandidate, ParseSRv6Section, ValidateLocatorPrefix -->
 <!-- source: internal/plugins/fib/vpp/yang/ze-fib-vpp-conf.yang -- container srv6, leaf locator -->
 <!-- source: internal/plugins/fib/vpp/register.go -- ConfigReads -->

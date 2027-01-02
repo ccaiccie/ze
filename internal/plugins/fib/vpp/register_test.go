@@ -301,23 +301,23 @@ func TestFibVPPConfigHoldsNoEnabledSwitch(t *testing.T) {
 }
 
 // TestFibVPPSRv6LocatorConfigAndConfigReads verifies that fib-vpp declares
-// segment-routing/srv6 in ConfigReads (not ConfigRoots) and parses the optional
+// routing/segment/srv6 in ConfigReads (not ConfigRoots) and parses the optional
 // fib vpp srv6 locator selector while refusing unknown keys under srv6.
 //
 // VALIDATES: spec-vpp-srv6-service-policy Phase 1 -- ConfigReads wiring and
 // fib/vpp/srv6/locator verification parity.
 // PREVENTS: fib-vpp rejecting valid fib vpp srv6 locator sections or missing
-// segment-routing/srv6 ConfigReads delivery.
+// routing/segment/srv6 ConfigReads delivery.
 func TestFibVPPSRv6LocatorConfigAndConfigReads(t *testing.T) {
 	reg := registry.Lookup("fib-vpp")
 	if reg == nil {
 		t.Fatal("fib-vpp is not registered")
 	}
-	if !slices.Contains(reg.ConfigReads, "segment-routing/srv6") {
-		t.Errorf("fib-vpp ConfigReads = %v, want segment-routing/srv6", reg.ConfigReads)
+	if !slices.Contains(reg.ConfigReads, "routing/segment/srv6") {
+		t.Errorf("fib-vpp ConfigReads = %v, want routing/segment/srv6", reg.ConfigReads)
 	}
-	if slices.Contains(reg.ConfigRoots, "segment-routing/srv6") || slices.Contains(reg.ConfigRoots, "segment-routing") {
-		t.Errorf("fib-vpp ConfigRoots = %v must not own segment-routing", reg.ConfigRoots)
+	if slices.Contains(reg.ConfigRoots, "routing/segment/srv6") || slices.Contains(reg.ConfigRoots, "routing/segment") || slices.Contains(reg.ConfigRoots, "routing") {
+		t.Errorf("fib-vpp ConfigRoots = %v must not own routing/segment", reg.ConfigRoots)
 	}
 
 	cfg, err := parseFibVPPConfigSection(`{"fib":{"vpp":{"srv6":{"locator":"local"}}}}`)

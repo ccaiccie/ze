@@ -129,7 +129,7 @@ func TestSRv6AllocatorExhaustionFailsBeforeMutation(t *testing.T) {
 	require.True(t, ok, "error = %T (%v), want *srv6LocatorError", err, err)
 	assert.Contains(t, locErr.problem, "small")
 	assert.Contains(t, locErr.problem, "2001:db8:96::/126")
-	assert.Equal(t, "set segment-routing srv6 locator small prefix <ipv6-prefix>", locErr.fix)
+	assert.Equal(t, "set routing segment srv6 locator small prefix <ipv6-prefix>", locErr.fix)
 
 	assert.Equal(t, beforeReq, len(channel.requests), "exhaustion must fail before SrPolicyAdd")
 	assert.Equal(t, beforePolicies, len(channel.policies))
@@ -147,13 +147,13 @@ func TestSRv6AllocatorExhaustionFailsBeforeMutation(t *testing.T) {
 // PREVENTS: arbitrary selection when multiple locators exist or silent fallback
 // when none is configured.
 func TestSRv6LocatorResolutionSingleMultiExplicit(t *testing.T) {
-	t.Run("zero locators refuses with set segment-routing fix", func(t *testing.T) {
+	t.Run("zero locators refuses with set routing segment fix", func(t *testing.T) {
 		cfg := srv6LocatorConfig{}
 		_, err := cfg.resolveActiveLocator()
 		require.Error(t, err)
 		locErr, ok := errors.AsType[*srv6LocatorError](err)
 		require.True(t, ok)
-		assert.Equal(t, "set segment-routing srv6 locator <name> prefix <ipv6-prefix>", locErr.fix)
+		assert.Equal(t, "set routing segment srv6 locator <name> prefix <ipv6-prefix>", locErr.fix)
 		assert.Contains(t, err.Error(), locErr.fix)
 	})
 
@@ -259,7 +259,7 @@ func TestSRv6WithdrawAndIPReplaceSucceedWithoutLocator(t *testing.T) {
 	assert.Empty(t, srv6DoctorFindings(f))
 }
 
-// reloadAllFibVPPSections builds both fib/vpp and segment-routing/srv6 sections
+// reloadAllFibVPPSections builds both fib/vpp and routing/segment/srv6 sections
 // as reloadConfigSections delivers them to fib-vpp.
 func reloadAllFibVPPSections(t *testing.T, previous, candidate map[string]any) []sdk.ConfigSection {
 	t.Helper()
@@ -280,15 +280,17 @@ func srLocatorTree(fibVPP map[string]any, locators map[string]string) map[string
 		for name, pfx := range locators {
 			rawLocs[name] = map[string]any{"prefix": pfx}
 		}
-		tree["segment-routing"] = map[string]any{
-			"srv6": map[string]any{"locator": rawLocs},
+		tree["routing"] = map[string]any{
+			"segment": map[string]any{
+				"srv6": map[string]any{"locator": rawLocs},
+			},
 		}
 	}
 	return tree
 }
 
 // TestSRv6LocatorLiveReloadAndMigration verifies:
-// (1) parseFibVPPSections handles fib/vpp-only, segment-routing/srv6-only,
+// (1) parseFibVPPSections handles fib/vpp-only, routing/segment/srv6-only,
 // combined, and partial-deletion reload shapes without clobbering either root;
 // (2) live locator commits never block on fibMu during a slow VPP reconnect;
 // (3) changing the active locator live installs new routes in the new locator,
@@ -308,7 +310,7 @@ func TestSRv6LocatorLiveReloadAndMigration(t *testing.T) {
 		locAB := map[string]string{"alpha": "2001:db8:96::/64", "beta": "2001:db8:97::/64"}
 		fibSel := map[string]any{"table-id": "7", "srv6": map[string]any{"locator": "beta"}}
 
-		// Only segment-routing/srv6 present (no fib/vpp block).
+		// Only routing/segment/srv6 present (no fib/vpp block).
 		cfg, present, err := parseFibVPPSections(reloadAllFibVPPSections(t, nil, srLocatorTree(nil, locA)))
 		require.NoError(t, err)
 		assert.True(t, present)
@@ -317,7 +319,7 @@ func TestSRv6LocatorLiveReloadAndMigration(t *testing.T) {
 		assert.Equal(t, "", cfg.srv6Locator)
 		assert.Equal(t, []string{"alpha"}, cfg.srv6Locators.Names())
 
-		// Both fib/vpp and segment-routing/srv6 present; only segment-routing/srv6 changed.
+		// Both fib/vpp and routing/segment/srv6 present; only routing/segment/srv6 changed.
 		prev := srLocatorTree(fibSel, locA)
 		cand := srLocatorTree(fibSel, locAB)
 		cfg, present, err = parseFibVPPSections(reloadAllFibVPPSections(t, prev, cand))
@@ -327,14 +329,14 @@ func TestSRv6LocatorLiveReloadAndMigration(t *testing.T) {
 		assert.Equal(t, "beta", cfg.srv6Locator)
 		assert.Equal(t, []string{"alpha", "beta"}, cfg.srv6Locators.Names())
 
-		// Delete segment-routing/srv6 while fib/vpp stays.
+		// Delete routing/segment/srv6 while fib/vpp stays.
 		cfg, present, err = parseFibVPPSections(reloadAllFibVPPSections(t, cand, srLocatorTree(map[string]any{"table-id": "7"}, nil)))
 		require.NoError(t, err)
 		assert.True(t, present)
 		assert.Equal(t, uint32(7), cfg.tableID)
 		assert.Equal(t, 0, cfg.srv6Locators.Len())
 
-		// Delete fib/vpp while segment-routing/srv6 stays.
+		// Delete fib/vpp while routing/segment/srv6 stays.
 		cfg, present, err = parseFibVPPSections(reloadAllFibVPPSections(t, cand, srLocatorTree(nil, locAB)))
 		require.NoError(t, err)
 		assert.True(t, present)
@@ -600,7 +602,7 @@ func TestSRv6DoctorReportsLocatorRefusal(t *testing.T) {
 		require.Len(t, findings, 1)
 		assert.Equal(t, codeSRv6Refused, findings[0].Code)
 		assert.Equal(t, string(diagnostic.SeverityError), findings[0].Severity)
-		assert.Equal(t, "set segment-routing srv6 locator <name> prefix <ipv6-prefix>", findings[0].Fix)
+		assert.Equal(t, "set routing segment srv6 locator <name> prefix <ipv6-prefix>", findings[0].Fix)
 		assert.NotContains(t, findings[0].Message, "fix:", "doctor message must not duplicate fix:")
 
 		// Configuring a locator and re-announcing clears the refusal.
@@ -654,7 +656,7 @@ func TestSRv6DoctorReportsLocatorRefusal(t *testing.T) {
 		require.Len(t, findings, 1)
 		assert.Equal(t, codeSRv6Refused, findings[0].Code)
 		assert.Contains(t, findings[0].Message, "tiny")
-		assert.Equal(t, "set segment-routing srv6 locator tiny prefix <ipv6-prefix>", findings[0].Fix)
+		assert.Equal(t, "set routing segment srv6 locator tiny prefix <ipv6-prefix>", findings[0].Fix)
 		assert.NotContains(t, findings[0].Message, "fix:")
 	})
 }

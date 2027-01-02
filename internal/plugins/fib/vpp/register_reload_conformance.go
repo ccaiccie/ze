@@ -66,11 +66,13 @@ func conformanceFibVPPTrees() (treeA, treeB map[string]any) {
 				},
 			},
 		},
-		"segment-routing": map[string]any{
-			leafSRv6: map[string]any{
-				leafSRv6Locator: map[string]any{
-					"loc-a": map[string]any{
-						conformanceFibVPPLeafPrefix: "2001:db8:1::/48",
+		"routing": map[string]any{
+			"segment": map[string]any{
+				leafSRv6: map[string]any{
+					leafSRv6Locator: map[string]any{
+						"loc-a": map[string]any{
+							conformanceFibVPPLeafPrefix: "2001:db8:1::/48",
+						},
 					},
 				},
 			},
@@ -87,11 +89,13 @@ func conformanceFibVPPTrees() (treeA, treeB map[string]any) {
 				},
 			},
 		},
-		"segment-routing": map[string]any{
-			leafSRv6: map[string]any{
-				leafSRv6Locator: map[string]any{
-					"loc-b": map[string]any{
-						conformanceFibVPPLeafPrefix: "2001:db8:2::/48",
+		"routing": map[string]any{
+			"segment": map[string]any{
+				leafSRv6: map[string]any{
+					leafSRv6Locator: map[string]any{
+						"loc-b": map[string]any{
+							conformanceFibVPPLeafPrefix: "2001:db8:2::/48",
+						},
 					},
 				},
 			},

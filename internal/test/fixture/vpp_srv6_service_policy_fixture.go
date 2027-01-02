@@ -52,7 +52,7 @@ const (
 	vppSRv6OriginASN uint16 = 65101
 
 	vppSRv6DoctorRefusedCode = "doctor-fib-vpp-srv6-refused"
-	vppSRv6DoctorFixPrefix   = "set segment-routing srv6 locator"
+	vppSRv6DoctorFixPrefix   = "set routing segment srv6 locator"
 	vppSRv6ShowDoctorCmd     = "show doctor | json"
 
 	vppSRv6PollDelay    = 100 * time.Millisecond
@@ -87,12 +87,12 @@ type vppSRv6StubEvidence struct {
 
 // vppSRv6ServicePolicyDriver drives two end-to-end scenarios against the VPP
 // stub on Linux:
-//   - Case A: configured segment-routing srv6 locator allocates deterministic
+//   - Case A: configured routing segment srv6 locator allocates deterministic
 //     BSID 2001:db8:96::1 inside 2001:db8:96::/64 and installs sr_policy_add
 //     before sr_steering_add_del for 192.0.2.0/24 -> 2001:db8:95::a.
 //   - Case B: unset locator fails closed with zero sr_policy_add and zero
 //     sr_steering_add_del calls and surfaces doctor-fib-vpp-srv6-refused with
-//     a `set segment-routing srv6 locator` fix via `show doctor | json`.
+//     a `set routing segment srv6 locator` fix via `show doctor | json`.
 func vppSRv6ServicePolicyDriver(ctx context.Context, args []string) error {
 	if len(args) != 3 {
 		return errors.New("usage: " + vppSRv6ServicePolicyDriverName + " <case-a-bgp-port> <case-b-bgp-port> <case-b-ssh-port>")
@@ -127,7 +127,7 @@ func vppSRv6ServicePolicyDriver(ctx context.Context, args []string) error {
 }
 
 // runVPPSRv6ConfiguredLocatorCase verifies AC-1 and AC-2: with a configured
-// segment-routing srv6 locator and durable disk store, a BGP RFC 9252 service
+// routing segment srv6 locator and durable disk store, a BGP RFC 9252 service
 // route installs an encapsulating sr_policy_add (bsid=2001:db8:96::1,
 // sids=[2001:db8:95::a]) before sr_steering_add_del (prefix=192.0.2.0/24).
 func runVPPSRv6ConfiguredLocatorCase(ctx context.Context, bgpPort int) error {
@@ -213,9 +213,9 @@ func runVPPSRv6ConfiguredLocatorCase(ctx context.Context, bgpPort int) error {
 }
 
 // runVPPSRv6UnsetLocatorCase verifies AC-2 and AC-5 fail-closed behavior: with
-// no segment-routing block configured, the same BGP RFC 9252 service route
+// no routing segment block configured, the same BGP RFC 9252 service route
 // produces zero sr_policy_add and zero sr_steering_add_del VPP calls and
-// surfaces doctor-fib-vpp-srv6-refused with a `set segment-routing srv6 locator`
+// surfaces doctor-fib-vpp-srv6-refused with a `set routing segment srv6 locator`
 // fix via `show doctor | json`.
 func runVPPSRv6UnsetLocatorCase(ctx context.Context, bgpPort, sshPort int) error {
 	dir, socket, logPath, err := vppWorkPaths("vpp-srv6-b-")
@@ -333,7 +333,7 @@ func vppSRv6CaseConfig(socket string, bgpPort, sshPort int, withLocator bool) st
 		Str("\t\t}\n\t}\n}\n").
 		Str("static { table default { route ").Str(vppSRv6SIDCover).Str(" { next { hop ").Str(vppSRv6StaticNextHop).Str(" { } } } } }\n")
 	if withLocator {
-		tb.Str("segment-routing {\n\tsrv6 {\n\t\tlocator local {\n\t\t\tprefix ").Str(vppSRv6LocatorPrefix).Str(";\n\t\t}\n\t}\n}\n")
+		tb.Str("routing {\n\tsegment {\n\t\tsrv6 {\n\t\t\tlocator local {\n\t\t\t\tprefix ").Str(vppSRv6LocatorPrefix).Str(";\n\t\t\t}\n\t\t}\n\t}\n}\n")
 	}
 	tb.Str("fib { vpp { } }\n")
 	return tb.String()

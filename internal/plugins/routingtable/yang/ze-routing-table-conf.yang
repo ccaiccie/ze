@@ -54,10 +54,11 @@ module ze-routing-table-conf {
 
     container routing {
         description
-            "Named kernel routing tables and standalone fwmark policy routing rules.
-             Define named tables under routing { table <name> { ... } } and standalone
-             kernel ip rules under routing { rule <name> { ... } }.";
-        ze:help "Named routing tables and standalone routing rules.";
+            "Shared routing configuration: named kernel routing tables
+             (routing { table <name> { ... } }), standalone fwmark policy
+             routing rules (routing { rule <name> { ... } }), and augmented
+             routing features such as Segment Routing (routing { segment { ... } }).";
+        ze:help "Routing tables, routing rules, and Segment Routing settings.";
 
         list table {
             key "name";

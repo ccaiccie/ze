@@ -24,13 +24,13 @@ import (
 )
 
 const (
-	fixSetSRv6LocatorPrefix = "set segment-routing srv6 locator "
+	fixSetSRv6LocatorPrefix = "set routing segment srv6 locator "
 	fixSetSRv6LocatorSuffix = " prefix <ipv6-prefix>"
 	fixSetFibVPPSRv6Locator = "set fib vpp srv6 locator <name>"
 )
 
 // srv6LocatorConfig is an immutable snapshot of the router's configured SRv6
-// locators (from segment-routing/srv6) and fib-vpp's optional explicit locator
+// locators (from routing/segment/srv6) and fib-vpp's optional explicit locator
 // selector (from fib/vpp/srv6/locator). Stored in an atomic.Pointer outside
 // fibMu so live commits and rollbacks never block on VPP reconnects.
 // Safe for concurrent use.
@@ -72,7 +72,7 @@ func (cfg srv6LocatorConfig) resolveActiveLocator() (segmentrouting.Locator, err
 		if cfg.locators.Len() == 0 {
 			var problem, fix textbuf.Buffer
 			problem.Str("fib vpp srv6 locator ").Str(cfg.selector).
-				Str(" is not configured under segment-routing srv6 locator")
+				Str(" is not configured under routing segment srv6 locator")
 			fix.Str(fixSetSRv6LocatorPrefix).Str(cfg.selector).Str(fixSetSRv6LocatorSuffix)
 			return segmentrouting.Locator{}, newSRv6LocatorError(
 				problem.String(),
@@ -86,7 +86,7 @@ func (cfg srv6LocatorConfig) resolveActiveLocator() (segmentrouting.Locator, err
 			Str(" does not match any configured locator (").Str(names).Byte(')')
 		return segmentrouting.Locator{}, newSRv6LocatorError(
 			problem.String(),
-			"fib vpp srv6 locator must name one of the configured segment-routing srv6 locators",
+			"fib vpp srv6 locator must name one of the configured routing segment srv6 locators",
 			fixSetFibVPPSRv6Locator,
 		)
 	}
@@ -94,7 +94,7 @@ func (cfg srv6LocatorConfig) resolveActiveLocator() (segmentrouting.Locator, err
 	switch cfg.locators.Len() {
 	case 0:
 		return segmentrouting.Locator{}, newSRv6LocatorError(
-			"no SRv6 locator is configured under segment-routing srv6 locator",
+			"no SRv6 locator is configured under routing segment srv6 locator",
 			"VPP SRv6 service policies require a configured local locator prefix to allocate local binding SIDs",
 			fixSetSRv6LocatorPrefix+"<name>"+fixSetSRv6LocatorSuffix,
 		)
@@ -108,7 +108,7 @@ func (cfg srv6LocatorConfig) resolveActiveLocator() (segmentrouting.Locator, err
 			Str(") and fib vpp srv6 locator is unset")
 		return segmentrouting.Locator{}, newSRv6LocatorError(
 			problem.String(),
-			"fib-vpp does not pick an arbitrary locator when more than one segment-routing srv6 locator is defined",
+			"fib-vpp does not pick an arbitrary locator when more than one routing segment srv6 locator is defined",
 			fixSetFibVPPSRv6Locator,
 		)
 	}

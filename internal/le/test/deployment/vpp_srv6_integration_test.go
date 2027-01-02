@@ -163,10 +163,12 @@ static {
         }
     }
 }
-segment-routing {
-    srv6 {
-        locator local {
-            prefix ` + vppSRv6LocatorNet + `;
+routing {
+    segment {
+        srv6 {
+            locator local {
+                prefix ` + vppSRv6LocatorNet + `;
+            }
         }
     }
 }

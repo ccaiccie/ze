@@ -10,13 +10,13 @@ import (
 )
 
 // TestSegmentRoutingConfigDoesNotAutoLoadFibVPP proves that configuring the
-// shared top-level segment-routing srv6 locator surface on a kernel-dataplane
-// router never auto-loads fib-vpp or vpp.
+// shared routing segment srv6 locator surface on a kernel-dataplane router
+// never auto-loads fib-vpp or vpp.
 //
 // VALIDATES: spec-vpp-srv6-service-policy User Story 5 -- fib-vpp declares
-// segment-routing/srv6 in ConfigReads rather than ConfigRoots, so kernel-only
+// routing/segment/srv6 in ConfigReads rather than ConfigRoots, so kernel-only
 // routers configuring SRv6 locators never pull in VPP.
-// PREVENTS: accidentally placing segment-routing/srv6 in fib-vpp ConfigRoots
+// PREVENTS: accidentally placing routing/segment/srv6 in fib-vpp ConfigRoots
 // and breaking kernel-dataplane configs that configure SRv6 locators.
 func TestSegmentRoutingConfigDoesNotAutoLoadFibVPP(t *testing.T) {
 	loc := config.NewTree()
@@ -25,18 +25,21 @@ func TestSegmentRoutingConfigDoesNotAutoLoadFibVPP(t *testing.T) {
 	srv6 := config.NewTree()
 	srv6.AddListEntry("locator", "local", loc)
 
-	sr := config.NewTree()
-	sr.SetContainer(segmentrouting.SRv6Container, srv6)
+	seg := config.NewTree()
+	seg.SetContainer(segmentrouting.SRv6Container, srv6)
+
+	routing := config.NewTree()
+	routing.SetContainer(segmentrouting.SegmentContainer, seg)
 
 	root := config.NewTree()
-	root.SetContainer(segmentrouting.SectionRoot, sr)
+	root.SetContainer(segmentrouting.RoutingRoot, routing)
 
 	selected := registry.PluginsForConfigPaths(config.CollectContainerPaths(root))
 	if slices.Contains(selected, "fib-vpp") {
-		t.Fatalf("segment-routing srv6 locator config auto-loaded fib-vpp: %v", selected)
+		t.Fatalf("routing segment srv6 locator config auto-loaded fib-vpp: %v", selected)
 	}
 	if slices.Contains(selected, "vpp") {
-		t.Fatalf("segment-routing srv6 locator config auto-loaded vpp: %v", selected)
+		t.Fatalf("routing segment srv6 locator config auto-loaded vpp: %v", selected)
 	}
 
 	if reg := registry.Lookup("fib-vpp"); reg != nil {
@@ -46,8 +49,11 @@ func TestSegmentRoutingConfigDoesNotAutoLoadFibVPP(t *testing.T) {
 		if slices.Contains(reg.ConfigRoots, segmentrouting.SRv6SectionPath) {
 			t.Errorf("fib-vpp ConfigRoots = %v must not contain %q", reg.ConfigRoots, segmentrouting.SRv6SectionPath)
 		}
-		if slices.Contains(reg.ConfigRoots, segmentrouting.SectionRoot) {
-			t.Errorf("fib-vpp ConfigRoots = %v must not contain %q", reg.ConfigRoots, segmentrouting.SectionRoot)
+		if slices.Contains(reg.ConfigRoots, segmentrouting.SegmentSectionPath) {
+			t.Errorf("fib-vpp ConfigRoots = %v must not contain %q", reg.ConfigRoots, segmentrouting.SegmentSectionPath)
+		}
+		if slices.Contains(reg.ConfigRoots, segmentrouting.RoutingRoot) {
+			t.Errorf("fib-vpp ConfigRoots = %v must not contain %q", reg.ConfigRoots, segmentrouting.RoutingRoot)
 		}
 	}
 }

@@ -1,6 +1,6 @@
 # Routing Table Registry Plugin (`internal/plugins/routingtable`)
 
-Owns the `routing-table` system plugin registration, YANG configuration and command schemas (`ze-routing-table-conf`, `ze-routing-table-cmd`), live config verification/application for the top-level `routing` container (`routing { table ...; rule ...; }`), standalone kernel fwmark rule reconciliation, and the `show routing rule` command, while re-exporting `internal/core/routingtable` registry helpers. Does not own the core routing-table store (`internal/core/routingtable`) or static/policy route installation (`internal/plugins/static`, `internal/plugins/policyroute`).
+Owns the `routing-table` system plugin registration, YANG configuration and command schemas (`ze-routing-table-conf`, `ze-routing-table-cmd`), live config verification/application for the top-level `routing` container (`routing { table ...; rule ...; }`), standalone kernel fwmark rule reconciliation, and the `show routing rule` command, while re-exporting `internal/core/routingtable` registry helpers. Does not own the core routing-table store (`internal/core/routingtable`), augmented `routing { segment { ... } }` Segment Routing settings (`internal/component/config/segmentrouting`), or static/policy route installation (`internal/plugins/static`, `internal/plugins/policyroute`).
 
 ## Primary design document (read first)
 

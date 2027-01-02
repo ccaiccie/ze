@@ -46,11 +46,12 @@ import (
 )
 
 var (
-	errFibVppConfigSectionMissingFib  = errors.New("fib-vpp: config section missing 'fib' root")
-	errFibVppConfigSectionMissingFib2 = errors.New("fib-vpp: config section missing 'fib/vpp' subtree")
-	errFibVppConfigSectionMissingSR   = errors.New("fib-vpp: config section missing 'segment-routing' root")
-	errFibVppConfigSectionMissingSRv6 = errors.New("fib-vpp: config section missing 'segment-routing/srv6' subtree")
-	errFibVPPNotStarted               = errors.New("show fib vpp: the fib-vpp plugin has not finished " +
+	errFibVppConfigSectionMissingFib     = errors.New("fib-vpp: config section missing 'fib' root")
+	errFibVppConfigSectionMissingFib2    = errors.New("fib-vpp: config section missing 'fib/vpp' subtree")
+	errFibVppConfigSectionMissingRouting = errors.New("fib-vpp: config section missing 'routing' root")
+	errFibVppConfigSectionMissingSegment = errors.New("fib-vpp: config section missing 'routing/segment' subtree")
+	errFibVppConfigSectionMissingSRv6    = errors.New("fib-vpp: config section missing 'routing/segment/srv6' subtree")
+	errFibVPPNotStarted                  = errors.New("show fib vpp: the fib-vpp plugin has not finished " +
 		"starting, so it has no FIB writer to read installed routes from; retry 'show fib vpp' " +
 		"once startup completes")
 	errFibVPPNoConnector = errors.New("fib-vpp: the vpp component is not running, so there is no " +
@@ -94,7 +95,7 @@ func getEventBus() ze.EventBus {
 	return *p
 }
 
-// fibVPPConfig holds parsed fib/vpp and segment-routing/srv6 config values.
+// fibVPPConfig holds parsed fib/vpp and routing/segment/srv6 config values.
 type fibVPPConfig struct {
 	tableID         uint32
 	batchSize       uint16
@@ -125,11 +126,11 @@ func newFibVPPConfigTx(apply func(cfg fibVPPConfig)) *sdk.ConfigTx[fibVPPConfig]
 	})
 }
 
-// parseFibVPPSections reads the fib/vpp and segment-routing/srv6 sections out
+// parseFibVPPSections reads the fib/vpp and routing/segment/srv6 sections out
 // of the ones the engine delivers. It reports present false when none has
 // either root: a route producer loads the writer without the blocks, and a
 // reload of unrelated roots changes nothing here. Because fib-vpp declares
-// ConfigReads: ["segment-routing/srv6"], reloadConfigSections delivers both
+// ConfigReads: ["routing/segment/srv6"], reloadConfigSections delivers both
 // roots whole whenever either changes; a removed block arrives as `{}` and
 // restores only that root's defaults without clobbering the other root.
 // The config transaction and verifyFibVPPConfig both read through here, so a
@@ -175,29 +176,40 @@ func parseFibVPPSections(sections []sdk.ConfigSection) (fibVPPConfig, bool, erro
 	return cfg, present, nil
 }
 
-// parseSRv6ConfigSection parses a wrapped segment-routing/srv6 ConfigSection
-// delivered by the plugin server (`{"segment-routing":{"srv6":{...}}}`) via
+// parseSRv6ConfigSection parses a wrapped routing/segment/srv6 ConfigSection
+// delivered by the plugin server (`{"routing":{"segment":{"srv6":{...}}}}`) via
 // segmentrouting.ParseSRv6Section.
 func parseSRv6ConfigSection(data string) (segmentrouting.LocatorSet, error) {
 	var outer map[string]any
 	if err := json.Unmarshal([]byte(data), &outer); err != nil {
-		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: parse wrapped segment-routing/srv6 config: %w", err)
+		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: parse wrapped routing/segment/srv6 config: %w", err)
 	}
 	if len(outer) == 0 {
 		return segmentrouting.LocatorSet{}, nil
 	}
-	rawSR, ok := outer[segmentrouting.SectionRoot]
+	rawRouting, ok := outer[segmentrouting.RoutingRoot]
 	if !ok {
-		return segmentrouting.LocatorSet{}, errFibVppConfigSectionMissingSR
+		return segmentrouting.LocatorSet{}, errFibVppConfigSectionMissingRouting
 	}
-	if rawSR == nil {
+	if rawRouting == nil {
 		return segmentrouting.LocatorSet{}, nil
 	}
-	srMap, ok := rawSR.(map[string]any)
+	routingMap, ok := rawRouting.(map[string]any)
 	if !ok {
-		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: segment-routing container has unexpected type %T", rawSR)
+		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: routing container has unexpected type %T", rawRouting)
 	}
-	rawSRv6, ok := srMap[segmentrouting.SRv6Container]
+	rawSegment, ok := routingMap[segmentrouting.SegmentContainer]
+	if !ok {
+		return segmentrouting.LocatorSet{}, errFibVppConfigSectionMissingSegment
+	}
+	if rawSegment == nil {
+		return segmentrouting.LocatorSet{}, nil
+	}
+	segmentMap, ok := rawSegment.(map[string]any)
+	if !ok {
+		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: routing/segment container has unexpected type %T", rawSegment)
+	}
+	rawSRv6, ok := segmentMap[segmentrouting.SRv6Container]
 	if !ok {
 		return segmentrouting.LocatorSet{}, errFibVppConfigSectionMissingSRv6
 	}
@@ -206,7 +218,7 @@ func parseSRv6ConfigSection(data string) (segmentrouting.LocatorSet, error) {
 	}
 	srv6Map, ok := rawSRv6.(map[string]any)
 	if !ok {
-		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: segment-routing/srv6 container has unexpected type %T", rawSRv6)
+		return segmentrouting.LocatorSet{}, fmt.Errorf("fib-vpp: routing/segment/srv6 container has unexpected type %T", rawSRv6)
 	}
 	return segmentrouting.ParseSRv6Section(srv6Map)
 }
@@ -332,7 +344,7 @@ func parseFibVPPSRv6Config(data json.RawMessage) (string, error) {
 	if locator == "" {
 		return "", opererr.New(
 			"fib vpp srv6 locator is empty",
-			"fib vpp srv6 locator must name a configured locator under segment-routing srv6 locator",
+			"fib vpp srv6 locator must name a configured locator under routing segment srv6 locator",
 			"set fib vpp srv6 locator <name>",
 		)
 	}

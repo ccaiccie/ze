@@ -62,14 +62,14 @@ var srv6RefusedCodeMeta = diagnostic.CodeMeta{
 	Description: "fib-vpp records VPP SRv6 policies, steering entries and ordinary fallback routes in " +
 		"daemon-owned durable state so a restart can reconcile ownership without touching another writer's " +
 		"entries, and allocates local binding SIDs deterministically inside an active configured " +
-		"`segment-routing srv6 locator` prefix. When no persistent store is configured, plain IP and MPLS " +
+		"`routing segment srv6 locator` prefix. When no persistent store is configured, plain IP and MPLS " +
 		"routes are still programmed, while any SRv6 service route is refused and reported here. This ERROR " +
 		"also fires when no SRv6 locator is configured, when multiple locators exist without " +
 		"`fib vpp srv6 locator`, when the active locator prefix has no free binding SIDs, when durable SRv6 " +
 		"ownership cannot be restored (corrupt state, unreadable store, conflicting VPP policy, or an " +
 		"unconfirmed mutation), in which case fib-vpp blocks further route mutations to preserve forwarding, " +
 		"or when an SRv6 steering mutation fails. Remedy: configure a locator with " +
-		"`set segment-routing srv6 locator <name> prefix <ipv6-prefix>` or select one with " +
+		"`set routing segment srv6 locator <name> prefix <ipv6-prefix>` or select one with " +
 		"`set fib vpp srv6 locator <name>`; when durable state is unavailable, initialize a persistent store " +
 		"with `ze init`, then restart Ze; when ownership restore failed, run `ze show data check`, then " +
 		"restart Ze; when VPP does not hold the table of the route, create it with `vppctl ip table add` " +
@@ -98,7 +98,7 @@ var srv6FormerTableCodeMeta = diagnostic.CodeMeta{
 var srv6FormerLocatorCodeMeta = diagnostic.CodeMeta{
 	Code:  codeSRv6FormerLocator,
 	Title: "VPP SRv6 policy uses a binding SID from a former locator",
-	Description: "After changing `segment-routing srv6 locator` or `fib vpp srv6 locator`, fib-vpp keeps existing " +
+	Description: "After changing `routing segment srv6 locator` or `fib vpp srv6 locator`, fib-vpp keeps existing " +
 		"confirmed SRv6 policies owned so forwarding continues without interruption while routes migrate. This " +
 		"WARNING names each live policy whose local binding SID lies outside the currently active locator prefix. " +
 		"The next route announcement for each steered prefix migrates it make-before-break onto a policy inside " +

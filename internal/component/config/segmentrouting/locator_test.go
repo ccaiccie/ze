@@ -27,9 +27,10 @@ func TestParseLocatorsValidAndCanonical(t *testing.T) {
 		}{
 			{"nil candidate", nil},
 			{"empty candidate", map[string]any{}},
-			{"absent srv6", map[string]any{"segment-routing": map[string]any{}}},
-			{"empty srv6", map[string]any{"segment-routing": map[string]any{"srv6": map[string]any{}}}},
-			{"empty locator map", map[string]any{"segment-routing": map[string]any{"srv6": map[string]any{"locator": map[string]any{}}}}},
+			{"absent segment", map[string]any{"routing": map[string]any{}}},
+			{"absent srv6", map[string]any{"routing": map[string]any{"segment": map[string]any{}}}},
+			{"empty srv6", map[string]any{"routing": map[string]any{"segment": map[string]any{"srv6": map[string]any{}}}}},
+			{"empty locator map", map[string]any{"routing": map[string]any{"segment": map[string]any{"srv6": map[string]any{"locator": map[string]any{}}}}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				set, err := ParseCandidate(tc.candidate)
@@ -100,10 +101,12 @@ func TestParseLocatorsValidAndCanonical(t *testing.T) {
 
 	t.Run("single locator helper", func(t *testing.T) {
 		set, err := ParseCandidate(map[string]any{
-			"segment-routing": map[string]any{
-				"srv6": map[string]any{
-					"locator": map[string]any{
-						"local": map[string]any{"prefix": "2001:db8:96::/64"},
+			"routing": map[string]any{
+				"segment": map[string]any{
+					"srv6": map[string]any{
+						"locator": map[string]any{
+							"local": map[string]any{"prefix": "2001:db8:96::/64"},
+						},
 					},
 				},
 			},
@@ -139,79 +142,79 @@ func TestParseLocatorsRejectsInvalidAndOverlapping(t *testing.T) {
 			name:        "too short /15",
 			raw:         "2000::/15",
 			wantProblem: "shorter than /16",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "too short /0",
 			raw:         "::/0",
 			wantProblem: "shorter than /16",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "too long /127",
 			raw:         "2001:db8:96::/127",
 			wantProblem: "longer than /126",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "too long /128",
 			raw:         "2001:db8:96::1/128",
 			wantProblem: "longer than /126",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "host bits set",
 			raw:         "2001:db8:1::1/64",
 			wantProblem: "host bits set",
-			wantFix:     "set segment-routing srv6 locator test prefix 2001:db8:1::/64",
+			wantFix:     "set routing segment srv6 locator test prefix 2001:db8:1::/64",
 		},
 		{
 			name:        "IPv4 prefix",
 			raw:         "192.0.2.0/24",
 			wantProblem: "not an IPv6 prefix",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "IPv4-mapped IPv6 prefix",
 			raw:         "::ffff:192.0.2.0/112",
 			wantProblem: "IPv4-mapped",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "reserved unspecified range ::/64",
 			raw:         "::/64",
 			wantProblem: "overlaps reserved IPv6 range ::/96",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "reserved unspecified range ::/96",
 			raw:         "::/96",
 			wantProblem: "overlaps reserved IPv6 range ::/96",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "reserved link-local fe80::/64",
 			raw:         "fe80::/64",
 			wantProblem: "overlaps reserved IPv6 range fe80::/10",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "reserved link-local sub-prefix febf::/16",
 			raw:         "febf::/16",
 			wantProblem: "overlaps reserved IPv6 range fe80::/10",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "reserved multicast ff00::/16",
 			raw:         "ff00::/16",
 			wantProblem: "overlaps reserved IPv6 range ff00::/8",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 		{
 			name:        "unparseable syntax",
 			raw:         "not-a-prefix",
 			wantProblem: "not a valid IPv6 CIDR prefix",
-			wantFix:     "set segment-routing srv6 locator test prefix <ipv6-prefix>",
+			wantFix:     "set routing segment srv6 locator test prefix <ipv6-prefix>",
 		},
 	}
 
@@ -276,8 +279,8 @@ func TestParseLocatorsRejectsInvalidAndOverlapping(t *testing.T) {
 }
 
 // TestCandidateVerifierRunsThroughConfigVerify proves init() registered the
-// segment-routing candidate verifier with config.RegisterCandidateVerifier and
-// that config.VerifyPluginConfigMap runs it on candidate maps.
+// routing-segment-srv6 candidate verifier with config.RegisterCandidateVerifier
+// and that config.VerifyPluginConfigMap runs it on candidate maps.
 //
 // VALIDATES: spec-vpp-srv6-service-policy wiring -- candidate verifier reaches
 // config.VerifyPluginConfigMap without a direct import from config.
@@ -290,10 +293,12 @@ func TestCandidateVerifierRunsThroughConfigVerify(t *testing.T) {
 	}
 
 	valid := map[string]any{
-		"segment-routing": map[string]any{
-			"srv6": map[string]any{
-				"locator": map[string]any{
-					"local": map[string]any{"prefix": "2001:db8:96::/64"},
+		"routing": map[string]any{
+			"segment": map[string]any{
+				"srv6": map[string]any{
+					"locator": map[string]any{
+						"local": map[string]any{"prefix": "2001:db8:96::/64"},
+					},
 				},
 			},
 		},
@@ -303,10 +308,12 @@ func TestCandidateVerifierRunsThroughConfigVerify(t *testing.T) {
 	}
 
 	invalid := map[string]any{
-		"segment-routing": map[string]any{
-			"srv6": map[string]any{
-				"locator": map[string]any{
-					"bad": map[string]any{"prefix": "2001:db8:96::/127"},
+		"routing": map[string]any{
+			"segment": map[string]any{
+				"srv6": map[string]any{
+					"locator": map[string]any{
+						"bad": map[string]any{"prefix": "2001:db8:96::/127"},
+					},
 				},
 			},
 		},

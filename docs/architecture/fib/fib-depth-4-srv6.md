@@ -148,7 +148,7 @@ IPv4 and IPv6 destinations select their respective VPP steering traffic types.
 
 The received Service SID is the policy's **only segment**, never its local
 binding SID. `acquirePolicy` resolves the active local SRv6 locator prefix from
-the router's top-level `segment-routing { srv6 { locator <name> { prefix <ipv6-prefix>; } } }`
+the router's `routing { segment { srv6 { locator <name> { prefix <ipv6-prefix>; } } } }`
 block (auto-selecting a sole locator or honoring explicit
 `fib { vpp { srv6 { locator <name>; } } }`), allocates a deterministic local
 binding SID via `allocateBSID`, and sends `sr_policy_add` with encapsulation
@@ -170,7 +170,7 @@ sequential foreign change is not accepted as the original policy. Failed API
 requests return errors; reconciliation checks the actual outcome where VPP
 exposes sufficient identity.
 
-`fib-vpp` reads `segment-routing/srv6` via `ConfigReads` (without auto-loading
+`fib-vpp` reads `routing/segment/srv6` via `ConfigReads` (without auto-loading
 `fib-vpp` on kernel routers) and stores the resolved `srv6LocatorConfig`
 (locator set plus optional explicit selector) in an `atomic.Pointer` outside
 `fibMu`, so live locator commits and rollbacks apply immediately without
@@ -268,7 +268,7 @@ indexed into `b.bySID` (preventing mid-migration restarts with one former-locato
 policy and one active-locator policy for the same SID from failing with
 `"multiple owned SRv6 policies for SID"`). `fib-vpp-srv6` reports `*srv6LocatorError`
 refusals under `doctor-fib-vpp-srv6-refused` with the exact
-`set segment-routing srv6 locator` or `set fib vpp srv6 locator` fix, and warns
+`set routing segment srv6 locator` or `set fib vpp srv6 locator` fix, and warns
 about remaining confirmed former-locator policies under
 `doctor-fib-vpp-srv6-former-locator` until their routes migrate or withdraw.
 

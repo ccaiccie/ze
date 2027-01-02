@@ -1,4 +1,4 @@
-// Design: docs/architecture/fib/fib-depth-4-srv6.md -- shared top-level SRv6 locator configuration
+// Design: docs/architecture/fib/fib-depth-4-srv6.md -- shared SRv6 locator configuration under routing segment
 // Related: locator.go -- verifyCandidate and locator prefix validation
 
 package segmentrouting

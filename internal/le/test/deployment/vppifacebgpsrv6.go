@@ -35,10 +35,12 @@ const (
 	// underlay, learned, and Service SID prefixes in the BGP lab.
 	bgpSRv6LocatorNet = "2001:db8:96::/64"
 
-	bgpSRv6LocatorBlock = `segment-routing {
-    srv6 {
-        locator local {
-            prefix ` + bgpSRv6LocatorNet + `;
+	bgpSRv6LocatorBlock = `routing {
+    segment {
+        srv6 {
+            locator local {
+                prefix ` + bgpSRv6LocatorNet + `;
+            }
         }
     }
 }

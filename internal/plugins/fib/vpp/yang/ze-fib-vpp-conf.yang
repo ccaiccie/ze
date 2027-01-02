@@ -3,6 +3,7 @@ module ze-fib-vpp-conf {
     prefix fibvpp;
 
     import ze-fib-conf { prefix fib; }
+    import ze-routing-table-conf { prefix rt; }
     import ze-segment-routing-conf { prefix sr; }
     import ze-extensions { prefix ze; }
 
@@ -10,6 +11,10 @@ module ze-fib-vpp-conf {
         "FIB VPP backend configuration for Ze.
          Augments the fib container with VPP FIB programming
          via GoVPP binary API (IPRouteAddDel).";
+
+    revision 2027-01-02 {
+        description "Update srv6 locator leafref path to /rt:routing/sr:segment/sr:srv6/sr:locator/sr:name.";
+    }
 
     revision 2026-12-26 {
         description "Add range bounds (1..65535 and 1..60000 ms) and live coalescing
@@ -107,11 +112,11 @@ module ze-fib-vpp-conf {
 
                 leaf locator {
                     type leafref {
-                        path "/sr:segment-routing/sr:srv6/sr:locator/sr:name";
+                        path "/rt:routing/sr:segment/sr:srv6/sr:locator/sr:name";
                         require-instance true;
                     }
                     description
-                        "Name of a locator under segment-routing srv6 locator
+                        "Name of a locator under routing segment srv6 locator
                          used for local VPP binding SID allocation. Optional
                          when only one locator is configured; required when
                          multiple locators are configured.";
