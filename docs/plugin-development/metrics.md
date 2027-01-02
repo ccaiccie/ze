@@ -607,9 +607,12 @@ device that Ze made for the instance. `default` counts the interfaces that are i
 no VRF device. The VRF devices count nowhere. An interface under a bridge or a bond
 that is in a VRF device counts nowhere either, because the bridge or the bond
 stands for it. When the VRF device is gone, the state is `missing` and the number is 0.
-The listing of VPP has no VRF device. So with `interface backend vpp` each named
-instance is `missing` with 0, and its interfaces count for `default`.
+The listing of VPP has no VRF device. So with `interface backend vpp`, Ze checks
+each instance's IPv4 and IPv6 FIB tables every fifth listing and after a commit:
+an instance is `missing` when either table is gone, `present` with interfaces that
+appear in both tables, and `unreadable` when VPP does not answer.
 <!-- source: internal/component/iface/instance_metric.go -- instanceListing.writeInstances, instanceListing.instanceOfVRF, instanceListing.instanceOf -->
+<!-- source: internal/component/iface/instance_metric_tables.go -- readInstanceTables, countByTables -->
 <!-- source: internal/plugins/iface/vpp/query.go -- vppInterfaceType -->
 <!-- test: internal/component/iface/instance_metric_test.go TestInstanceMetricFollowsTheKernel, TestInstanceStateTellsGoneFromEmpty, TestDefaultInstanceCountsWhatNoInstanceHas -->
 

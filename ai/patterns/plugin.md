@@ -156,25 +156,25 @@ func SetLogger(l *slog.Logger) { if l != nil { loggerPtr.Store(l) } }
 
 ## Metrics Pattern (When Needed)
 
-Read `docs/plugin-development/metrics.md` first ("Design decisions", "A Series Is Always Present", "Naming Policy"): every metric has one form, and is there for as long as its object.
-
-Same atomic pattern for metrics:
+Read `docs/plugin-development/metrics.md` first ("Design decisions", "A Series Is Always Present", "Naming Policy", and "How an Owner Writes One"): every new metric is declared as a subject with `metrics.MustDeclareSubject`, bound automatically via `registry.SetMetricsRegistry`, and reconciled on config apply (`Extend`), config completion (`Reconcile`), and listings (`StartListing` / `Listing.Reconcile`). `./le arch metric-form check` refuses new raw registrations outside the form.
 
 ```go
-var metricsPtr atomic.Pointer[<Name>Metrics]
-func SetMetricsRegistry(reg metrics.Registry) {
-    m := &<Name>Metrics{ /* gauges/counters */ }
-    metricsPtr.Store(m)
-}
+var mySubject = metrics.MustDeclareSubject(metrics.SubjectDeclaration{
+    Target: metrics.TargetInterface, // or TargetNetworkInstance / TargetDaemon
+    About:  "example",
+    Labels: []string{"interface"},
+    States: []string{"not-configured", "disabled", "present", "missing", "unreadable"},
+    Numbers: []metrics.NumberDecl{
+        {Name: "events_total", Kind: metrics.KindCounter, Option: "result", Options: []string{"ok"}},
+    },
+    Owner: "interface",
+})
 ```
+<!-- source: internal/core/metrics/subject_declare.go -- MustDeclareSubject, SubjectDeclaration -->
+<!-- source: internal/component/iface/metric_link.go -- linkSubject, linkObjects -->
+<!-- source: internal/component/plugin/registry/registry.go -- SetMetricsRegistry -->
 
-Register in `registry.Registration`. The field is typed, so it takes the
-registry directly and there is no assertion to write:
-```go
-ConfigureMetrics: func(reg metrics.Registry) { SetMetricsRegistry(reg) },
-```
-<!-- source: internal/component/plugin/registry/registry.go -- Registration.ConfigureMetrics -->
-<!-- source: internal/component/bgp/plugins/role/register.go -- ConfigureMetrics call site -->
+Only pre-existing pre-form metrics awaiting their child conversion (listed in `docs/plugin-development/metric-names.tsv`) or Netdata collectors use `ConfigureMetrics: func(reg metrics.Registry) { ... }` (`atomic.Pointer[<Name>Metrics]`).
 
 ## 5-Stage Protocol
 

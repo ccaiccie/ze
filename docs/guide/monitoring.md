@@ -766,46 +766,83 @@ Nothing counts the end, so an apply that hangs looks like one that ended.
 <!-- source: internal/component/iface/register.go -- runEngine -->
 <!-- test: internal/component/iface/config_applies_test.go TestConfigAppliesCounterIsRegisteredAndCounts -->
 
-### DHCP Client Address Metric
+### DHCP Client Metrics
 
-Each interface unit that asks for its address by DHCP publishes one series for each
-address family:
+Each interface unit has state series for IPv4 DHCP (`about="dhcp"`), DHCPv6
+(`about="dhcpv6"`), and prefix delegation (`about="delegated-prefix"`), plus
+`ze_interface_prefixes` for the number of delegated prefixes held. When
+`interface dhcp-auto` is enabled, `ze_daemon_state{about="dhcp-auto",state}`
+reports whether Ze found an Ethernet device to run DHCP on:
 
 | Metric | Type | Meaning |
 |--------|------|---------|
-| `ze_iface_dhcp_address_held{interface,unit,family}` | gauge | 1 while the client holds a lease and the address is on the interface, 0 while it has none. `family` is `ipv4` or `ipv6`. For IPv6, a delegated prefix counts as long as the interface never had an address of its own |
+| `ze_interface_state{interface,unit,about="dhcp",state}` | gauge | 1 for the state that holds and 0 for the others: `not-configured`, `disabled`, `waiting`, `present`, `missing`, `unreadable` |
+| `ze_interface_state{interface,unit,about="dhcpv6",state}` | gauge | Same states as `dhcp`, plus `prefix-only` when the server leases a delegated prefix without giving the interface an address of its own |
+| `ze_interface_state{interface,unit,about="delegated-prefix",state}` | gauge | `not-configured`, `disabled`, `waiting` (before a prefix arrives), `present` (one or more prefixes held), `missing` (prefix lost, or client failed to start), `unreadable` |
+| `ze_interface_prefixes{interface,unit,about="delegated-prefix"}` | gauge | Count of delegated prefixes held on that unit (or PPPoE client, with `unit=""`) |
+| `ze_daemon_state{about="dhcp-auto",state}` | gauge | `not-configured`, `disabled`, `present` (target interface found, paired with its `dhcp` state), `missing` (no Ethernet interface found, or build has no DHCP client), `unreadable` (listing failed) |
 
-The value is 0 from the start of the client to its first lease, so give an alert a
-short delay:
+On a configured client, `waiting` holds before the first lease arrives, `present`
+holds while an address is on the interface, and `missing` holds when a lease is
+lost, cannot be installed on the interface, or failed to start. Give an alert a
+short delay so normal acquisition on startup does not fire:
 
 ```
 - alert: DHCPAddressMissing
-  expr: ze_iface_dhcp_address_held == 0
+  expr: ze_interface_state{about="dhcp",state=~"waiting|missing|unreadable"} == 1
   for: 2m
 ```
 
-The series goes when DHCP is removed from the interface. `ze show doctor` says why there is
-no address, under `doctor-iface-dhcp-no-address`.
-<!-- source: internal/plugins/iface/dhcp/dhcp_address_fault_linux.go -- heldGauge, addressGauge -->
+Replace `about="dhcp"` with `about="dhcpv6"` to alert on IPv6 clients (where
+`prefix-only` stays distinct from `missing` so prefix-only uplinks do not look
+broken unless the prefix also drops). `ze show doctor` reports why an address
+is missing under `doctor-iface-dhcp-no-address`.
+<!-- source: internal/component/iface/metric_dhcp.go -- dhcpSubject, dhcpv6Subject, delegatedPrefixSubject, dhcpAutoSubject -->
+<!-- source: internal/plugins/iface/dhcp/dhcp_address_fault_linux.go -- settleFamily, reportFamilyMetrics -->
 
-### PPPoE Client IPv6 Metrics
+### Router Advertisement Metrics
 
-A home CPE on a PPPoE WAN publishes whether IPv6 reached the WAN and whether
-the WAN holds a prefix for the LAN, one series per `pppoe-client` name:
+Each interface unit has a `router-advertisement` state series, and enabled senders
+expose separate counters for unsolicited and solicited advertisements:
 
 | Metric | Type | Meaning |
 |--------|------|---------|
-| `ze_pppoe_client_ipv6cp_opened{name}` | gauge | 1 while IPv6CP is Opened and IPv6 passes on the session; 0 before it opens, after the access concentrator rejects or closes it, during an LCP restart, and once the session ends |
-| `ze_iface_delegated_prefixes_held{name}` | gauge | The delegated prefixes the client's DHCPv6 lease holds. 0 means no LAN unit whose `ipv6 delegated-prefix` names this client has a /64 |
-| `ze_pppoe_client_renegotiations_total{name}` | counter | Network-phase LCP renegotiations the client started |
+| `ze_interface_state{interface,unit,about="router-advertisement",state}` | gauge | `not-configured`, `disabled`, `present` (sender running), `missing` (configured sender absent), `unreadable` |
+| `ze_interface_messages_total{interface,unit,about="router-advertisement",reason}` | counter | Advertisements sent on the wire: `reason="periodic"` counts unsolicited sends and `reason="solicited"` counts replies to Router Solicitations |
 
-An alert on `ze_pppoe_client_ipv6cp_opened == 1 and
-ze_iface_delegated_prefixes_held == 0` finds a WAN with IPv6 whose ISP has not
-delegated a prefix. `show interface pppoe-client` shows the prefixes and the
-lifetimes that remain.
+Because `periodic` and `solicited` are recorded on separate paths, a solicited
+reply increments `reason="solicited"` alone rather than incrementing both.
+<!-- source: internal/component/iface/metric_ra.go -- raSubject, CountRAPeriodic, CountRASolicited -->
+<!-- source: internal/component/iface/reconcile_ra.go -- reconcileRA -->
+<!-- source: internal/plugins/iface/ra/sender_linux.go -- send -->
 
-<!-- source: internal/component/l2tp/pppoeclient/metrics.go -- bindClientMetrics, recordIPv6CPOpened -->
-<!-- source: internal/component/iface/delegated_lease.go -- delegations.record, publishHeld -->
+### PPPoE Client Metrics
+
+Each PPPoE client carries `pppoe-client` and `pppoe-ipv6cp` state series under its
+configured client name (`interface`), together with renegotiation and delegated
+prefix metrics when configured:
+
+| Metric | Type | Meaning |
+|--------|------|---------|
+| `ze_interface_state{interface,about="pppoe-client",state}` | gauge | `not-configured`, `disabled`, `disconnected` (waiting between tries), `discovery` (asking for or negotiating a session), `up` (session up), `missing` (no client in this build or stopped permanently), `unreadable` |
+| `ze_interface_events_total{interface,about="pppoe-client",result="renegotiated"}` | counter | Network-phase LCP renegotiations the client started |
+| `ze_interface_state{interface,about="pppoe-ipv6cp",state}` | gauge | `not-configured` (IPv6 disabled), `disabled`, `opened` (IPv6 passes on the session), `down` (before opening, rejected or closed by the access concentrator, during LCP restart, or session down), `unreadable` |
+
+An alert matching `opened` IPv6CP beside `waiting` or `missing` on the client's
+delegated prefix (`unit=""`) catches a WAN with IPv6 up whose ISP has not
+delegated a prefix:
+
+```
+- alert: PPPoEDelegatedPrefixMissing
+  expr: |
+    ze_interface_state{about="pppoe-ipv6cp",state="opened"} == 1
+      and ignoring(about,state,unit) ze_interface_state{about="delegated-prefix",unit="",state=~"waiting|missing"} == 1
+```
+
+`show interface pppoe-client` prints the prefixes and the lifetimes that remain.
+<!-- source: internal/component/iface/metric_pppoe.go -- pppoeClientSubject, pppoeIPv6CPSubject, CountPPPoERenegotiation, RecordPPPoEIPv6CPOpened -->
+<!-- source: internal/component/l2tp/pppoeclient/metrics.go -- countRenegotiation, recordIPv6CPOpened -->
+<!-- source: internal/component/iface/metric_dhcp.go -- delegatedPrefixSubject, ReportDelegatedPrefixState -->
 
 ### Loc-RIB Import Policy Metrics
 

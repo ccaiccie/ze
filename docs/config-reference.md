@@ -1098,9 +1098,12 @@ whose `net.ipv6.conf.<dev>.forwarding` is 0, or whose kernel forwards no IPv6
 (`all.forwarding` 0 and the device's `force_forwarding` not 1).
 
 There is no show command for this. Router Advertisements are observed through
-Prometheus: `ze_iface_ra_sent_total{interface}` counts every advertisement, and
-`ze_iface_ra_solicited_total{interface}` counts the subset that answers a Router
-Solicitation.
+Prometheus: `ze_interface_state{interface,unit,about="router-advertisement",state}`
+reports whether the sender runs, and
+`ze_interface_messages_total{interface,unit,about="router-advertisement",reason}`
+counts unsolicited advertisements (`reason="periodic"`) and responses to Router
+Solicitations (`reason="solicited"`) on separate labels.
+<!-- source: internal/component/iface/metric_ra.go -- raSubject, CountRAPeriodic, CountRASolicited -->
 <!-- source: internal/component/iface/yang/ze-iface-conf.yang -- container router-advertisement -->
 <!-- source: internal/plugins/iface/ra/sender_linux.go -- Router Advertisement send loop -->
 

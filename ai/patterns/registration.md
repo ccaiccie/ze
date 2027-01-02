@@ -326,11 +326,10 @@ per-message lookup) and caches it on the `Reactor`.
 
 ### Metrics (no central registry)
 
-No central metric registry. Each component creates metrics via a `metrics.Registry` interface
-(Counter, Gauge, Histogram factories). The interface is injected via `ConfigureMetrics` callback.
+No central metric registry. Each owning package declares subjects via `metrics.MustDeclareSubject` (`docs/plugin-development/metrics.md`, "How an Owner Writes One") and reconciles objects with `Extend` / `Reconcile`; `registry.SetMetricsRegistry` binds all subjects when the daemon creates its registry. (`metrics.Registry` / `ConfigureMetrics` remains only for Netdata collectors and unconverted pre-form metrics in `docs/plugin-development/metric-names.tsv`.)
 
-**Location:** `internal/core/metrics/`
-**Convention:** every metric has the one form of `docs/plugin-development/metrics.md`, "Naming Policy": `ze_<target>_<type>{<target>, about, <detail>}`, always present while its object exists. Read its "Design decisions" first
+**Location:** `internal/core/metrics/` (`subject_declare.go`, `subject_objects.go`, `subject_scrape.go`)
+**Convention:** every metric has the one form of `docs/plugin-development/metrics.md`, "Naming Policy": `ze_<target>_<type>{<target>, about, <detail>}`, always present while its object exists. Read its "Design decisions" first. Enforced at commit by `./le arch metric-form check`
 **Consumers:** `/metrics` HTTP endpoint, `show metrics` CLI
 
 ### Show Enricher Registry

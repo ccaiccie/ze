@@ -4312,10 +4312,12 @@ configured interface (ethernet, bridge, dummy and the rest) already uses.
 <!-- source: internal/component/iface/yang/ze-iface-conf.yang -- pppoe-client -->
 <!-- source: internal/component/iface/config.go -- refuseDuplicateInterfaceNames -->
 
-The counter `ze_pppoe_client_renegotiations_total` uses the configured client
-`name` as its label. It counts network-phase restart attempts, including failures,
-so repeated access-network renegotiation remains visible when IPCP cannot finish.
-<!-- source: internal/component/l2tp/pppoeclient/metrics.go -- bindClientMetrics, countRenegotiation -->
+The counter `ze_interface_events_total{interface,about="pppoe-client",result="renegotiated"}`
+uses the configured client name as `interface`. It counts network-phase restart
+attempts, including failures, so repeated access-network renegotiation remains
+visible when IPCP cannot finish.
+<!-- source: internal/component/l2tp/pppoeclient/metrics.go -- countRenegotiation -->
+<!-- source: internal/component/iface/metric_pppoe.go -- CountPPPoERenegotiation -->
 
 The `lcp` block sets the Configure-Request Restart timer and request budget.
 `restart-timer` accepts 100 to 60000 milliseconds (default 3000), and

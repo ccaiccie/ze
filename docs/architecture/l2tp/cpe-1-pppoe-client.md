@@ -616,10 +616,12 @@ session. When IPCP opens again, the next complete result installs the pair and
 the default route as on a new session: there is no old pair left to remove.
 <!-- source: internal/component/iface/pppoe_client.go -- runSession, withdrawPPPoEIPv4, applyPPPoEIPv4, warnRouteApply, warnRouteRemoval -->
 
-`ze_pppoe_client_renegotiations_total` counts network-phase LCP restarts by
-configured client `name`, including attempts that fail. The registration hook
-binds when telemetry becomes available, including after the client starts.
-<!-- source: internal/component/l2tp/pppoeclient/metrics.go -- bindClientMetrics, countRenegotiation -->
+`ze_interface_events_total{interface,about="pppoe-client",result="renegotiated"}`
+counts network-phase LCP restarts by configured client `name`, including attempts
+that fail, forwarding through `CountPPPoERenegotiation` once telemetry subjects
+are bound.
+<!-- source: internal/component/l2tp/pppoeclient/metrics.go -- countRenegotiation -->
+<!-- source: internal/component/iface/metric_pppoe.go -- CountPPPoERenegotiation -->
 <!-- source: internal/component/l2tp/pppoeclient/register.go -- init -->
 
 **PAP starts with the client's Authenticate-Request.** The client retries on

@@ -743,8 +743,9 @@ turned off, its link is down, its network card is not there, its PPPoE session i
 no server answers. The fault
 ends when an address arrives, or when DHCP is removed from the interface. IPv4 and IPv6
 are separate faults. A server that only ever leases an IPv6 prefix raises none, but a
-prefix does not hide the loss of an address. The metric `ze_iface_dhcp_address_held` shows
-the same state ([monitoring](../guide/monitoring.md#dhcp-client-address-metric)). Both
+prefix does not hide the loss of an address. The subject metrics
+`ze_interface_state{about="dhcp"}` and `ze_interface_state{about="dhcpv6"}` show
+the same state ([monitoring](../guide/monitoring.md#dhcp-client-metrics)). Both
 follow the lease: an address that another program removes from the interface is not seen.
 <!-- source: internal/plugins/iface/dhcp/dhcp_address_fault_linux.go -- settleFamily, noAddress, faultMessage, endFamilies -->
 <!-- test: internal/plugins/iface/dhcp/dhcp_address_fault_linux_test.go -->
@@ -1709,17 +1710,18 @@ hosts then keep Ze until the lifetime runs out or the neighbor no longer answers
 <!-- source: internal/plugins/iface/ra/sender_linux.go -- openRASocket, run, sendFinal -->
 <!-- source: internal/core/ndp/schedule.go -- SolicitedDelay, SolicitedSendTime, MinDelayBetweenRAs -->
 
-### Counters
+### Metrics
 
-| Metric | Type | Labels | Counts |
-|--------|------|--------|--------|
-| `ze_iface_ra_sent_total` | CounterVec | `interface` | Every advertisement put on the wire, unsolicited and solicited together |
-| `ze_iface_ra_solicited_total` | CounterVec | `interface` | The advertisements that answered a Router Solicitation |
+| Metric | Type | Labels | Meaning |
+|--------|------|--------|---------|
+| `ze_interface_state` | gauge | `interface`, `unit`, `about="router-advertisement"`, `state` | `not-configured`, `disabled`, `present`, `missing`, `unreadable` |
+| `ze_interface_messages_total` | counter | `interface`, `unit`, `about="router-advertisement"`, `reason` | Advertisements sent on the wire: `periodic` for unsolicited sends and `solicited` for responses to a Router Solicitation |
 
-A solicited advertisement increments both counters, so `ze_iface_ra_sent_total`
-stays the total.
+Solicited replies increment `reason="solicited"` alone while periodic
+advertisements increment `reason="periodic"`, keeping both counts disjoint.
 
-<!-- source: internal/plugins/iface/ra/ifacera.go -- SetMetricsRegistry, incSent, incSolicited -->
+<!-- source: internal/component/iface/metric_ra.go -- raSubject, CountRAPeriodic, CountRASolicited -->
+<!-- source: internal/plugins/iface/ra/sender_linux.go -- send -->
 
 ## Plugin-Owned Devices (Macvlan)
 
@@ -2521,8 +2523,13 @@ VPP is stopped or unreachable.
 
 The firewall, the traffic control and the static routes in named tables follow:
 each is applied again once this pass has ended, even when it failed, because the
-interfaces that exist still need their filters. `iface.FollowDataplaneRestored`
-is how they wait for it.
+interfaces that exist still need their filters. The same followers also apply
+again after a commit undo (`switchBack`) or failed backend leave (`leaveBackend`)
+returns the interfaces to VPP, once that apply ends or once a deferred return
+owed apply finishes. `iface.FollowDataplaneRestored` is how they wait for it,
+and `RestoreFollower.InterfacesWaitForVPP` answers whether interfaces currently
+wait for VPP to receive a pending apply (false when nothing is owed, when only
+the undo of a refused commit is owed, or when VPP already refused the owed apply).
 
 Under `firewall backend vpp`, the VPP interface backend asks `vpp.LinkHold`
 before raising any interface: newly created or restarted VPP links stay admin
@@ -2542,14 +2549,16 @@ whose firewall re-apply refuses still up while VPP keeps carrier. When the hold
 turns off, `ReleaseWaitingLinksWhenHoldOff` sweeps
 leftover deny ACLs and raises waiting links.
 
-<!-- source: internal/component/iface/config_apply.go -- applyConfig, applyOwedConfig, reconcileOnVPPConnected, reconcileOnVPPReady, dataplaneRestarted -->
-<!-- source: internal/component/iface/restored.go -- FollowDataplaneRestored, notifyDataplaneRestored -->
+<!-- source: internal/component/iface/config_apply.go -- applyConfig, applyOwedConfig, reconcileOnVPPConnected, reconcileOnVPPReady, dataplaneRestarted, interfacesWaitForVPP -->
+<!-- source: internal/component/iface/restored.go -- FollowDataplaneRestored, RestoreFollower.InterfacesWaitForVPP, notifyDataplaneRestored -->
+<!-- source: internal/component/iface/backend_switch.go -- switchBack, leaveBackend -->
 <!-- source: internal/plugins/iface/vpp/ifacevpp.go -- DataplaneRestarted, CreateVLAN, SetAdminUp, SetAdminDown -->
 <!-- source: internal/plugins/iface/vpp/link_hold.go -- raiseInterfaceLink, requestAdminUpLocked, bindTunnelDenyACLLocked, BeginOpenCommit, EndOpenCommit, HasWaitingLinks, ReleaseWaitingLinksWhenHoldOff -->
 <!-- source: internal/plugins/iface/vpp/kept.go -- finishCreateLocked, forgetDeleted -->
 <!-- source: internal/plugins/iface/vpp/query.go -- detailsIsUp, detailsToInfo -->
 <!-- source: internal/plugins/iface/vpp/monitor_look.go -- runLook, lookOnce -->
 <!-- source: internal/plugins/iface/vpp/monitor.go -- startMonitor, handleEvent, handleTerminalDown, collectMissedUpsLocked -->
+<!-- test: internal/component/iface/restored_test.go TestInterfacesSayWhetherTheyWaitForVPP, TestReturnToVPPTellsTheFollowers -->
 <!-- test: internal/plugins/iface/vpp/restored_test.go TestDataplaneRestartedWhenTheProcessIsUnknown, TestClosedBackendRefusesACall -->
 <!-- test: internal/plugins/iface/vpp/link_hold_test.go TestSetAdminUpWaitsForTheFilter, TestEveryCreateDropsTheMark, TestRaiseUsesTheConnectionOfTheMoment, TestUnansweredRaiseIsAMissingAnswer, TestMonitorIsSilentForAWaitingLink, TestLinkLeftDownIsPublishedDown, TestMonitorThatStartsReadsTheWaitingLinks -->
 <!-- test: internal/plugins/iface/vpp/monitor_look_test.go TestLookAnnouncesEachChangeOnce, TestWaitingLinkIsAnnouncedByItsHold, TestWaitingLinkThatWasUpIsAnnouncedDownOnce -->
