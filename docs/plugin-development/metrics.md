@@ -272,9 +272,9 @@ Use labels for runtime dimensions. Never encode variable data in metric names.
 | Metric Name | Type | Labels | Owner |
 |-------------|------|--------|-------|
 | `ze_task_panics_total` | CounterVec | component, task | every component with a network-input task, through its `taskguard.Guard`: one per panic recovered at the task boundary |
-| `ze_dataplane_state` | GaugeVec | dataplane, about, state | background drift monitor: 1 for the state of the dataplane that holds, 0 for the others, for each dataplane that a configured plugin declares (`dataplane` maps `fib-kernel` to `kernel` and `fib-vpp` to `vpp`) <!-- source: internal/core/drift/monitor_metrics.go -- newMonitorVectors, metricDataplane, dataplaneStates --> |
-| `ze_dataplane_differences` | GaugeVec | dataplane, about | background drift monitor: differences that the last check which could read the dataplane found. Absent while `drift-interval` is 0 |
-| `ze_dataplane_checks_total` | CounterVec | dataplane, about, result | background drift monitor: checks by result. Absent while `drift-interval` is 0 |
+| `ze_dataplane_state` | subject | dataplane, about="drift", state | background drift monitor: 1 for the state of the dataplane that holds, 0 for the others, for each dataplane that a configured plugin declares (`dataplane` maps `fib-kernel` to `kernel` and `fib-vpp` to `vpp`) <!-- source: internal/core/drift/monitor_metrics.go -- driftSubject, metricDataplane --> |
+| `ze_dataplane_differences` | subject | dataplane, about="drift" | background drift monitor: differences that the last check which could read the dataplane found. Absent while `drift-interval` is 0 |
+| `ze_dataplane_checks_total` | subject | dataplane, about="drift", result | background drift monitor: checks by result. Absent while `drift-interval` is 0 |
 | `ze_rib_routes_in_total` | GaugeVec | network_instance | bgp-rib |
 | `ze_rib_routes_out_total` | GaugeVec | network_instance | bgp-rib |
 | `ze_rib_routes_in` | GaugeVec | peer, network_instance | bgp-rib |

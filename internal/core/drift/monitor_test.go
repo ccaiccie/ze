@@ -96,12 +96,23 @@ func (c *manualClock) sweep(t *testing.T, timer *manualTimer) *manualTimer {
 // startInterval is the sweep interval of a monitor startMonitor answers.
 const startInterval = 300 * time.Second
 
+// holdDriftSubject isolates driftSubject objects across unit tests and
+// restores any prior objects when the test ends. Call before registering m.stop
+// so cleanup stops the worker before PutBack restores prior objects.
+func holdDriftSubject(t *testing.T) {
+	t.Helper()
+	held := metrics.HoldSubjectObjects(metricOwnerDrift)
+	metrics.RemoveSubjectObjects(metricOwnerDrift)
+	t.Cleanup(held.PutBack)
+}
+
 // startMonitor answers a monitor that runs on a manual clock with its first
 // timer, and a registry the monitor publishes to.
 func startMonitor(t *testing.T) (*monitorState, *manualClock, *manualTimer, *metrics.PrometheusRegistry) {
 	t.Helper()
 	report.ResetForTest()
 	t.Cleanup(report.ResetForTest)
+	holdDriftSubject(t)
 	clk := newManualClock()
 	m := newMonitor(clk)
 	reg := metrics.NewPrometheusRegistry()
@@ -382,10 +393,11 @@ func TestDriftMonitorIntervalUnsetIsNotZero(t *testing.T) {
 	}
 }
 
-// VALIDATES: the next sweep publishes to the registry installed last, and a nil
-// registry stops the publication while warnings continue.
-// PREVENTS: series written to a registry nobody serves. Red when the monitor
-// keeps the handles of its first registry.
+// VALIDATES: a replacement registry immediately exposes every live drift
+// series and monotonic counts without resetting counters, and clearing the
+// registry reference (nil) does not interrupt warnings or sweep updates.
+// PREVENTS: lost drift telemetry or reset check counters across exporter
+// reloads. Red when SetMetricsRegistry stops registering subjects on reg.
 func TestDriftMonitorRegistryReplaced(t *testing.T) {
 	answer, _ := registerAnswer(t, "mon-registry")
 	m, clk, timer, _ := startMonitor(t)
@@ -395,14 +407,15 @@ func TestDriftMonitorRegistryReplaced(t *testing.T) {
 	m.setMetricsRegistry(second)
 	answer.Store(&Report{Status: StatusDrifted, Drifted: 4})
 	timer = clk.sweep(t, timer)
+	requireState(t, second, "second registry", "mon-registry", "drifted")
 	requireSeries(t, second, "second registry", differencesSeries("mon-registry")+" 4")
-	requireChecks(t, second, "second registry", "mon-registry", "0", "1", "0", "0")
+	requireChecks(t, second, "second registry", "mon-registry", "1", "1", "0", "0")
 
 	m.setMetricsRegistry(nil)
 	answer.Store(&Report{Status: StatusDrifted, Drifted: 6})
 	clk.sweep(t, timer)
-	requireSeries(t, second, "no registry", differencesSeries("mon-registry")+" 4")
-	requireChecks(t, second, "no registry", "mon-registry", "0", "1", "0", "0")
+	requireSeries(t, second, "no registry", differencesSeries("mon-registry")+" 6")
+	requireChecks(t, second, "no registry", "mon-registry", "1", "2", "0", "0")
 	if got := driftWarnings(); len(got) != 1 || !strings.Contains(got[0].Message, "6 finding(s)") {
 		t.Fatalf("warnings without a registry = %+v, want one with 6 findings", got)
 	}
@@ -449,6 +462,7 @@ func TestDriftMonitorStopCancelsSweep(t *testing.T) {
 func TestDriftMonitorLifecycleRace(t *testing.T) {
 	report.ResetForTest()
 	t.Cleanup(report.ResetForTest)
+	holdDriftSubject(t)
 	registerAnswer(t, "mon-race")
 	m := newMonitor(clock.RealClock{})
 
@@ -559,51 +573,6 @@ func TestDriftMonitorSweepAcceptsSubsystemAddedDuringCheckAll(t *testing.T) {
 	requireWarningCount(t, 1, "late subsystem drifted")
 }
 
-type spyRegistry struct {
-	*metrics.PrometheusRegistry
-	mu        sync.Mutex
-	stateSets []string
-}
-
-type spyGaugeVec struct {
-	metrics.GaugeVec
-	reg    *spyRegistry
-	metric string
-}
-
-type spyGauge struct {
-	metrics.Gauge
-	reg    *spyRegistry
-	metric string
-	labels []string
-}
-
-func (r *spyRegistry) GaugeVec(name, help string, labelNames []string) metrics.GaugeVec {
-	return &spyGaugeVec{
-		GaugeVec: r.PrometheusRegistry.GaugeVec(name, help, labelNames),
-		reg:      r,
-		metric:   name,
-	}
-}
-
-func (v *spyGaugeVec) With(labelValues ...string) metrics.Gauge {
-	return &spyGauge{
-		Gauge:  v.GaugeVec.With(labelValues...),
-		reg:    v.reg,
-		metric: v.metric,
-		labels: slices.Clone(labelValues),
-	}
-}
-
-func (g *spyGauge) Set(val float64) {
-	if g.metric == "ze_dataplane_state" && val == 1 && len(g.labels) == 3 {
-		g.reg.mu.Lock()
-		g.reg.stateSets = append(g.reg.stateSets, g.labels[0]+"="+g.labels[2])
-		g.reg.mu.Unlock()
-	}
-	g.Gauge.Set(val)
-}
-
 // VALIDATES: a configured subsystem removed while CheckAll runs is deleted cleanly
 // at the end of the sweep and never transitions through state="unreadable".
 // PREVENTS: spurious unreadable state flashes when a plugin is deconfigured mid-sweep.
@@ -613,6 +582,7 @@ func TestDriftMonitorSweepDoesNotFlashUnreadableForRemovedSubsystem(t *testing.T
 
 	report.ResetForTest()
 	t.Cleanup(report.ResetForTest)
+	holdDriftSubject(t)
 	plugins := newPluginSide(t, Report{Status: StatusClean})
 	plugins.set([]string{stay, gone}, []string{stay, gone})
 
@@ -623,24 +593,31 @@ func TestDriftMonitorSweepDoesNotFlashUnreadableForRemovedSubsystem(t *testing.T
 
 	clk := newManualClock()
 	m := newMonitor(clk)
-	spy := &spyRegistry{PrometheusRegistry: metrics.NewPrometheusRegistry()}
-	m.setMetricsRegistry(spy)
+	var stateMu sync.Mutex
+	var stateSets []string
+	m.series.onState = func(name string, st dataplaneState) {
+		stateMu.Lock()
+		stateSets = append(stateSets, name+"="+string(st))
+		stateMu.Unlock()
+	}
+	reg := metrics.NewPrometheusRegistry()
+	m.setMetricsRegistry(reg)
 	m.setInterval(startInterval)
 	m.start()
 	t.Cleanup(m.stop)
 	timer := clk.await(t, startInterval)
 	awaitCondition(t, "initial series present", func() bool {
-		body := scrape(t, spy.PrometheusRegistry)
+		body := scrape(t, reg)
 		return strings.Contains(body, stateSeries(gone, "not-checked")+" 1\n")
 	})
 
 	timer = clk.sweep(t, timer)
 	_ = timer
 
-	requireNoSeries(t, spy.PrometheusRegistry, "removed subsystem gone", `"`+gone+`"`)
-	spy.mu.Lock()
-	sets := slices.Clone(spy.stateSets)
-	spy.mu.Unlock()
+	requireNoSeries(t, reg, "removed subsystem gone", `"`+gone+`"`)
+	stateMu.Lock()
+	sets := slices.Clone(stateSets)
+	stateMu.Unlock()
 	if slices.Contains(sets, gone+"=unreadable") {
 		t.Fatalf("removed subsystem flashed unreadable: state transitions = %v", sets)
 	}

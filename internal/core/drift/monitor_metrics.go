@@ -12,14 +12,13 @@ import (
 	"github.com/ze-software/ze/internal/core/metrics"
 )
 
-// seriesAbout is the about label of each series: what the metric says of the
-// dataplane. The state and the numbers it qualifies share it.
-const seriesAbout = "drift"
-
-// The labels that every metric of the monitor has.
 const (
-	labelDataplane = "dataplane"
-	labelAbout     = "about"
+	metricTargetDataplane = "dataplane"
+	metricAboutDrift      = "drift"
+	metricOwnerDrift      = "drift"
+	metricNumberDiffs     = "differences"
+	metricNumberChecks    = "checks_total"
+	metricDetailResult    = "result"
 )
 
 // dataplaneState is what the background monitor knows about one dataplane. It is
@@ -45,14 +44,50 @@ const (
 	stateUnreadable dataplaneState = "unreadable"
 )
 
-// dataplaneStates holds every state, because each one has a series.
-var dataplaneStates = [...]dataplaneState{
-	stateNotConfigured, stateNotChecked, stateClean, stateDrifted, stateUnavailable, stateUnreadable,
-}
+const (
+	subjectStateNotConfigured metrics.State = iota
+	subjectStateNotChecked
+	subjectStateClean
+	subjectStateDrifted
+	subjectStateUnavailable
+	subjectStateUnreadable
+)
 
-// checkResults holds the states a check can end in, which are the values of the
-// result label.
-var checkResults = [...]dataplaneState{stateClean, stateDrifted, stateUnavailable, stateUnreadable}
+// driftSubject declares the dataplane drift metrics under Ze's one-form
+// subject model. Only MustDeclareSubject owns these series names.
+var driftSubject = metrics.MustDeclareSubject(metrics.SubjectDeclaration{
+	Target: metricTargetDataplane,
+	About:  metricAboutDrift,
+	Labels: []string{metricTargetDataplane},
+	States: []string{
+		subjectStateNotConfigured: string(stateNotConfigured),
+		subjectStateNotChecked:    string(stateNotChecked),
+		subjectStateClean:         string(stateClean),
+		subjectStateDrifted:       string(stateDrifted),
+		subjectStateUnavailable:   string(stateUnavailable),
+		subjectStateUnreadable:    string(stateUnreadable),
+	},
+	Numbers: []metrics.NumberDeclaration{
+		{
+			Type: metricNumberDiffs,
+			Kind: metrics.NumberGauge,
+		},
+		{
+			Type: metricNumberChecks,
+			Kind: metrics.NumberCounter,
+			Details: []metrics.DetailDeclaration{{
+				Label: metricDetailResult,
+				Options: []string{
+					string(stateClean),
+					string(stateDrifted),
+					string(stateUnavailable),
+					string(stateUnreadable),
+				},
+			}},
+		},
+	},
+	Owner: metricOwnerDrift,
+})
 
 // checkOutcome is what one check says about its dataplane. differences counts
 // only for stateClean and stateDrifted: the other two measured nothing.
@@ -73,7 +108,9 @@ type publishedDataplane struct {
 	configured bool
 	// absentSince is when the dataplane was first found in neither set of
 	// dataplaneNames. Zero while it is in one.
-	absentSince time.Time
+	absentSince    time.Time
+	published      bool
+	publishedState dataplaneState
 }
 
 // dataplaneNames is what the worker reads at one moment. The two sets answer two
@@ -95,34 +132,45 @@ func (n dataplaneNames) contains(name string) bool {
 	return slices.Contains(n.configured, name)
 }
 
-// monitorSeries holds what the monitor publishes, apart from the registry it
-// publishes to, so that a registry set later gets the whole set. Safe for
-// concurrent use. mu is a leaf: nothing under it calls out of this package
-// except into the metrics registry.
+// monitorSeries publishes background drift monitor state and counts through
+// driftSubject. Because driftSubject holds state and monotonic counters
+// independently of any PrometheusRegistry, late or replaced registries expose
+// the full live series set without resetting counts. Safe for concurrent use.
 type monitorSeries struct {
 	mu         sync.Mutex
-	vectors    *monitorVectors // nil without a registry
-	checking   bool            // false while the interval is 0
+	subject    *metrics.Subject
+	checking   bool // false while the interval is 0
 	dataplanes map[string]*publishedDataplane
+	onState    func(name string, state dataplaneState)
 }
 
-// SetMetricsRegistry makes reg the registry of the background monitor and
-// publishes every series to it before it returns. The counts of a new registry
-// start at 0. A nil reg stops the publication. Safe for concurrent use.
+func newMonitorSeries() monitorSeries {
+	return monitorSeries{
+		subject:    driftSubject,
+		dataplanes: make(map[string]*publishedDataplane),
+	}
+}
+
+func (s *monitorSeries) target() *metrics.Subject {
+	if s.subject != nil {
+		return s.subject
+	}
+	return driftSubject
+}
+
+// SetMetricsRegistry binds Ze's declared metric subjects (including
+// driftSubject) to reg so scrapes on reg expose every dataplane drift series
+// immediately. A nil reg is a safe no-op. Safe for concurrent use.
 func SetMetricsRegistry(reg metrics.Registry) { monitor.setMetricsRegistry(reg) }
 
 func (m *monitorState) setMetricsRegistry(reg metrics.Registry) { m.series.setRegistry(reg) }
 
 func (s *monitorSeries) setRegistry(reg metrics.Registry) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if reg == nil {
-		s.vectors = nil
 		return
 	}
-	s.vectors = newMonitorVectors(reg)
-	for name, d := range s.dataplanes {
-		s.showLocked(name, d)
+	if subjects, can := reg.(interface{ RegisterSubjects() }); can {
+		subjects.RegisterSubjects()
 	}
 }
 
@@ -137,12 +185,11 @@ func (s *monitorSeries) follow(names dataplaneNames, checking bool, now time.Tim
 
 	if s.checking != checking {
 		s.checking = checking
-		for name, d := range s.dataplanes {
+		for _, d := range s.dataplanes {
 			d.state, d.differences = s.initialStateLocked(), 0
 			if checking && !d.answering {
 				d.state = stateUnreadable
 			}
-			s.showLocked(name, d)
 		}
 	}
 	for _, name := range names.answering {
@@ -156,53 +203,45 @@ func (s *monitorSeries) follow(names dataplaneNames, checking bool, now time.Tim
 	}
 	for name, d := range s.dataplanes {
 		if slices.Contains(names.answering, name) {
-			s.setAnsweringLocked(name, d, true)
+			s.setAnsweringLocked(d, true)
 			d.absentSince = time.Time{}
 			continue
 		}
 		if slices.Contains(names.configured, name) {
-			s.setAnsweringLocked(name, d, false)
+			s.setAnsweringLocked(d, false)
 			d.absentSince = time.Time{}
 			continue
 		}
 		if d.configured {
-			s.removeLocked(name)
+			delete(s.dataplanes, name)
 			continue
 		}
 		if d.absentSince.IsZero() {
-			s.setAnsweringLocked(name, d, false)
+			s.setAnsweringLocked(d, false)
 			d.absentSince = now
 			continue
 		}
 		if now.Sub(d.absentSince) >= absenceGrace {
-			s.removeLocked(name)
+			delete(s.dataplanes, name)
 			continue
 		}
-		s.setAnsweringLocked(name, d, false)
+		s.setAnsweringLocked(d, false)
 	}
+	s.reconcileSubjectLocked()
 }
 
-// addLocked gives name all its series. It changes nothing for a name that has them.
+// addLocked gives name an entry in s.dataplanes. It changes nothing if present.
 func (s *monitorSeries) addLocked(name string, answering bool) {
 	if _, known := s.dataplanes[name]; known {
 		return
 	}
-	d := &publishedDataplane{state: s.initialStateLocked(), answering: answering}
-	s.dataplanes[name] = d
-	s.showLocked(name, d)
+	s.dataplanes[name] = &publishedDataplane{state: s.initialStateLocked(), answering: answering}
 }
 
-func (s *monitorSeries) removeLocked(name string) {
-	delete(s.dataplanes, name)
-	s.vectors.deleteNumbers(name)
-	s.vectors.deleteState(name)
-}
-
-// setAnsweringLocked changes the state when the checker of d stops or comes back,
-// because the result of the last check then says nothing of the present. One that
-// comes back is not-checked and not unreadable: with a long interval an alert on a
-// failed read would otherwise fire for a plugin that only restarted.
-func (s *monitorSeries) setAnsweringLocked(name string, d *publishedDataplane, answering bool) {
+// setAnsweringLocked updates the expected state when a checker stops or comes
+// back so stale clean results do not linger while nothing answers, and a
+// restarting plugin enters not-checked until the next sweep.
+func (s *monitorSeries) setAnsweringLocked(d *publishedDataplane, answering bool) {
 	if d.answering == answering {
 		return
 	}
@@ -212,12 +251,10 @@ func (s *monitorSeries) setAnsweringLocked(name string, d *publishedDataplane, a
 	}
 	if !answering {
 		d.state = stateUnreadable
-		s.showLocked(name, d)
 		return
 	}
 	if d.state == stateUnreadable {
 		d.state = stateNotChecked
-		s.showLocked(name, d)
 	}
 }
 
@@ -227,6 +264,10 @@ func (s *monitorSeries) setAnsweringLocked(name string, d *publishedDataplane, a
 func (s *monitorSeries) publish(outcomes map[string]checkOutcome, before dataplaneNames) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.checking {
+		return
+	}
+	subject := s.target()
 	for name, d := range s.dataplanes {
 		outcome, answered := outcomes[name]
 		if !answered {
@@ -234,7 +275,7 @@ func (s *monitorSeries) publish(outcomes map[string]checkOutcome, before datapla
 				continue
 			}
 			d.state = stateUnreadable
-			s.showLocked(name, d)
+			s.writeStateLocked(subject, name, d)
 			continue
 		}
 		d.state = outcome.state
@@ -246,8 +287,56 @@ func (s *monitorSeries) publish(outcomes map[string]checkOutcome, before datapla
 		case stateNotConfigured, stateNotChecked:
 			panic("BUG: drift: a check ended in a state that no check gives")
 		}
-		s.vectors.countCheck(name, outcome.state)
-		s.showLocked(name, d)
+		obj := driftObjectName(name)
+		if g, ok := subject.GaugeOf(obj, metricNumberDiffs); ok {
+			g.Set(float64(d.differences))
+		}
+		if c, ok := subject.CounterOf(obj, metricNumberChecks, string(outcome.state)); ok {
+			c.Inc()
+		}
+		s.writeStateLocked(subject, name, d)
+	}
+}
+
+// reconcileSubjectLocked reconciles the subject's objects with s.dataplanes and
+// pushes each active dataplane's state and differences gauge.
+func (s *monitorSeries) reconcileSubjectLocked() {
+	subject := s.target()
+	use := metrics.UseOff
+	if s.checking {
+		use = metrics.UseOn
+	}
+	objects := make([]metrics.ObjectUse, 0, len(s.dataplanes))
+	for name := range s.dataplanes {
+		objects = append(objects, metrics.ObjectUse{Name: driftObjectName(name), Use: use})
+	}
+	subject.Reconcile(objects)
+	if !s.checking {
+		for name, d := range s.dataplanes {
+			s.notifyStateLocked(name, stateNotConfigured, d)
+		}
+		return
+	}
+	for name, d := range s.dataplanes {
+		if g, ok := subject.GaugeOf(driftObjectName(name), metricNumberDiffs); ok {
+			g.Set(float64(d.differences))
+		}
+		s.writeStateLocked(subject, name, d)
+	}
+}
+
+func (s *monitorSeries) writeStateLocked(subject *metrics.Subject, name string, d *publishedDataplane) {
+	subject.SetState(driftObjectName(name), toSubjectState(d.state))
+	s.notifyStateLocked(name, d.state, d)
+}
+
+func (s *monitorSeries) notifyStateLocked(name string, st dataplaneState, d *publishedDataplane) {
+	if !d.published || d.publishedState != st {
+		d.published = true
+		d.publishedState = st
+		if s.onState != nil {
+			s.onState(name, st)
+		}
 	}
 }
 
@@ -257,46 +346,6 @@ func (s *monitorSeries) initialStateLocked() dataplaneState {
 		return stateNotChecked
 	}
 	return stateNotConfigured
-}
-
-// showLocked writes every series that d has now, and takes the numbers away while
-// the checks are off. The state comes last, so it never says more than the number
-// beside it.
-func (s *monitorSeries) showLocked(name string, d *publishedDataplane) {
-	if s.checking {
-		s.vectors.setNumbers(name, d.differences)
-	} else {
-		s.vectors.deleteNumbers(name)
-	}
-	s.vectors.setState(name, d.state)
-}
-
-// monitorVectors holds the three metrics of one registry. Every method accepts a
-// nil receiver, which is the state without a registry, and then does nothing.
-type monitorVectors struct {
-	state       metrics.GaugeVec   // labels: dataplane, about, state
-	differences metrics.GaugeVec   // labels: dataplane, about
-	checks      metrics.CounterVec // labels: dataplane, about, result
-}
-
-func newMonitorVectors(reg metrics.Registry) *monitorVectors {
-	return &monitorVectors{
-		state: reg.GaugeVec(
-			"ze_dataplane_state",
-			"State of each dataplane by subject: 1 for the state that holds, 0 for the others.",
-			[]string{labelDataplane, labelAbout, "state"},
-		),
-		differences: reg.GaugeVec(
-			"ze_dataplane_differences",
-			"Differences the last background check that could read the dataplane found between it and what Ze programmed. Trust it only while ze_dataplane_state is clean or drifted.",
-			[]string{labelDataplane, labelAbout},
-		),
-		checks: reg.CounterVec(
-			"ze_dataplane_checks_total",
-			"Background checks of each dataplane, by result.",
-			[]string{labelDataplane, labelAbout, "result"},
-		),
-	}
 }
 
 // metricDataplane maps a drift subsystem name to the value of the Prometheus
@@ -315,60 +364,25 @@ func metricDataplane(subsystem string) string {
 	}
 }
 
-// setState writes the states one after the other, so a scrape during a change can
-// see two states that hold, or none: the registry collects the series first and
-// reads their values later. The next scrape is right, so an alert that waits with
-// for is safe from it.
-func (v *monitorVectors) setState(name string, holds dataplaneState) {
-	if v == nil {
-		return
-	}
-	dp := metricDataplane(name)
-	metrics.SeedGaugeSeries(v.state, 1, dp, seriesAbout, string(holds))
-	for _, state := range dataplaneStates {
-		if state != holds {
-			metrics.SeedGaugeSeries(v.state, 0, dp, seriesAbout, string(state))
-		}
-	}
+func driftObjectName(subsystem string) metrics.ObjectName {
+	return metrics.ObjectName{metricDataplane(subsystem)}
 }
 
-func (v *monitorVectors) deleteState(name string) {
-	if v == nil {
-		return
+func toSubjectState(st dataplaneState) metrics.State {
+	switch st {
+	case stateNotChecked:
+		return subjectStateNotChecked
+	case stateClean:
+		return subjectStateClean
+	case stateDrifted:
+		return subjectStateDrifted
+	case stateUnavailable:
+		return subjectStateUnavailable
+	case stateUnreadable:
+		return subjectStateUnreadable
+	case stateNotConfigured:
+		panic("BUG: drift: SetState cannot set not-configured directly")
+	default:
+		panic("BUG: drift: unknown dataplane state " + string(st))
 	}
-	dp := metricDataplane(name)
-	for _, state := range dataplaneStates {
-		v.state.Delete(dp, seriesAbout, string(state))
-	}
-}
-
-// setNumbers writes the differences, and makes the count of each result present:
-// a new one is 0, and one that exists keeps its value.
-func (v *monitorVectors) setNumbers(name string, differences int) {
-	if v == nil {
-		return
-	}
-	dp := metricDataplane(name)
-	metrics.SeedGaugeSeries(v.differences, float64(differences), dp, seriesAbout)
-	for _, result := range checkResults {
-		v.checks.With(dp, seriesAbout, string(result))
-	}
-}
-
-func (v *monitorVectors) deleteNumbers(name string) {
-	if v == nil {
-		return
-	}
-	dp := metricDataplane(name)
-	v.differences.Delete(dp, seriesAbout)
-	for _, result := range checkResults {
-		v.checks.Delete(dp, seriesAbout, string(result))
-	}
-}
-
-func (v *monitorVectors) countCheck(name string, result dataplaneState) {
-	if v == nil {
-		return
-	}
-	v.checks.With(metricDataplane(name), seriesAbout, string(result)).Inc()
 }

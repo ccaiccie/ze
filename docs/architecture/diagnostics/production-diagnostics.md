@@ -430,9 +430,10 @@ A local checker that is unregistered gives no reason, so its metrics stay for te
 Where no sweep comes by then, the worker looks again by itself. During a sweep the worker
 does nothing else, so a plugin that starts or ends then is shown when the sweep ends.
 
-`monitorSeries` holds what is published apart from the metrics registry, so a registry
-that is set later, or replaced, has the whole set when `SetMetricsRegistry` returns. The
-counts of a new registry start at 0.
+`driftSubject` (`metrics.MustDeclareSubject`) holds what the monitor publishes
+apart from any metrics registry, so a registry that is set later or replaced
+exposes the whole live set and preserves monotonic check counts when
+`SetMetricsRegistry` binds Ze's subjects to it.
 
 A plugin writes the subsystem and the status of its answer itself. The plugin server does
 not read that subsystem: the report carries the name it asked for, so a faulty plugin
@@ -444,7 +445,7 @@ status as `error`, so a plugin cannot add metric series. In Prometheus series,
 `fib-vpp` subsystem names. A `drifted` answer that
 counts no finding is published as `1`, never as `0`.
 <!-- source: internal/core/drift/monitor.go -- Start, Stop, SetInterval, Interval, sweep, expireAbsent, withdraw -->
-<!-- source: internal/core/drift/monitor_metrics.go -- SetMetricsRegistry, dataplaneState, monitorSeries, newMonitorVectors, metricDataplane -->
+<!-- source: internal/core/drift/monitor_metrics.go -- SetMetricsRegistry, driftSubject, dataplaneState, monitorSeries, metricDataplane -->
 <!-- source: internal/core/drift/drift.go -- DeclarationsChanged, watchDeclarations -->
 <!-- source: internal/component/plugin/server/startup.go -- engineStartupSink.onRunning -->
 <!-- source: internal/component/plugin/server/drift.go -- listConfiguredDriftSubsystems, driftConfiguredPlugins, registerDriftSeams, driftReportFromRPC -->

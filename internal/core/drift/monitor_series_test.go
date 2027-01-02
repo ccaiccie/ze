@@ -262,6 +262,7 @@ func (c *recheckClock) recheck(t *testing.T) {
 func TestDriftSeriesWithoutSweeps(t *testing.T) {
 	report.ResetForTest()
 	t.Cleanup(report.ResetForTest)
+	holdDriftSubject(t)
 	clk := &recheckClock{manualClock: newManualClock()}
 	m := newMonitor(clk)
 	reg := metrics.NewPrometheusRegistry()
@@ -287,33 +288,42 @@ func TestDriftSeriesWithoutSweeps(t *testing.T) {
 }
 
 // VALIDATES: a registry that comes after a check, and one that replaces another,
-// holds the whole set when setMetricsRegistry returns, with the result of the
-// last check. The same registry given twice keeps its counts.
-// PREVENTS: telemetry that a reload adds and that shows nothing until the next
-// sweep. Red when setRegistry only creates the vectors.
+// holds the whole set when setMetricsRegistry returns, with the result and
+// monotonic check counts of prior checks preserved. The same registry given
+// twice keeps its counts.
+// PREVENTS: telemetry that a reload adds showing nothing until the next sweep,
+// or counters resetting on registry reload. Red when setMetricsRegistry omits
+// RegisterSubjects.
 func TestDriftSeriesComeWithALateRegistry(t *testing.T) {
+	report.ResetForTest()
+	t.Cleanup(report.ResetForTest)
+	holdDriftSubject(t)
+	clk := newManualClock()
+	m := newMonitor(clk)
 	answer, _ := registerAnswer(t, "ser-registry")
-	m, clk, timer, first := startMonitor(t)
+	m.setInterval(startInterval)
+	m.start()
+	t.Cleanup(m.stop)
+	timer := clk.await(t, startInterval)
+
 	answer.Store(&Report{Status: StatusDrifted, Drifted: 4})
-	m.setMetricsRegistry(nil)
 	timer = clk.sweep(t, timer)
-	requireState(t, first, "while no registry is set", "ser-registry", "not-checked")
 
 	late := metrics.NewPrometheusRegistry()
 	m.setMetricsRegistry(late)
 	requireState(t, late, "a late registry", "ser-registry", "drifted")
 	requireSeries(t, late, "a late registry", differencesSeries("ser-registry")+" 4")
-	requireChecks(t, late, "a late registry", "ser-registry", "0", "0", "0", "0")
+	requireChecks(t, late, "a late registry", "ser-registry", "0", "1", "0", "0")
 
 	clk.sweep(t, timer)
 	m.setMetricsRegistry(late)
-	requireChecks(t, late, "the same registry again", "ser-registry", "0", "1", "0", "0")
+	requireChecks(t, late, "the same registry again", "ser-registry", "0", "2", "0", "0")
 
 	replaced := metrics.NewPrometheusRegistry()
 	m.setMetricsRegistry(replaced)
 	requireState(t, replaced, "a replaced registry", "ser-registry", "drifted")
 	requireSeries(t, replaced, "a replaced registry", differencesSeries("ser-registry")+" 4")
-	requireChecks(t, replaced, "a replaced registry", "ser-registry", "0", "0", "0", "0")
+	requireChecks(t, replaced, "a replaced registry", "ser-registry", "0", "2", "0", "0")
 }
 
 // VALIDATES: the Prometheus dataplane label maps fib-kernel to kernel and

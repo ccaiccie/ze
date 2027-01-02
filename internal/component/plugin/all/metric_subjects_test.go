@@ -27,9 +27,13 @@ import (
 // interface plugin lacks interface/bond.
 func TestEverySubjectHasTheForm(t *testing.T) {
 	const ifacePlugin = "interface"
+	// Daemon-core subjects are owned by core packages rather than spawned
+	// plugins in registry.Names(); list them explicitly so an unknown Owner on
+	// a plugin still fails this check.
+	daemonOwners := []string{"drift"}
 
 	var ownedNames, ofInterface []string
-	for _, plugin := range registry.Names() {
+	for _, plugin := range slices.Concat(registry.Names(), daemonOwners) {
 		for _, subject := range metrics.SubjectsOwnedBy(plugin) {
 			form := subject.Form()
 			which := form.Target + "/" + form.About

@@ -79,7 +79,7 @@ func newMonitor(clk clock.Clock) *monitorState {
 	return &monitorState{
 		clk:      clk,
 		wake:     make(chan struct{}, 1),
-		series:   monitorSeries{dataplanes: make(map[string]*publishedDataplane)},
+		series:   newMonitorSeries(),
 		interval: intervalUnset,
 		warned:   make(map[string]warnedSubsystem),
 	}
