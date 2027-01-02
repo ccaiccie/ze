@@ -15,10 +15,15 @@ import (
 // scrapedLine is one line of a scrape. It holds the value that Collect copied:
 // the client calls Write later, when the state can have changed.
 type scrapedLine struct {
-	desc    *prometheus.Desc
-	labels  []*dto.LabelPair
-	value   float64
-	counter bool
+	desc       *prometheus.Desc
+	labels     []*dto.LabelPair
+	value      float64
+	counter    bool
+	histogram  bool
+	buckets    []float64
+	cumulative []uint64
+	histCount  uint64
+	histSum    float64
 }
 
 // Desc gives the client the name and the help text.
@@ -27,6 +32,21 @@ func (l *scrapedLine) Desc() *prometheus.Desc { return l.desc }
 // Write gives the client the labels and the value.
 func (l *scrapedLine) Write(out *dto.Metric) error {
 	out.Label = l.labels
+	if l.histogram {
+		buckets := make([]*dto.Bucket, len(l.buckets))
+		for i := range l.buckets {
+			buckets[i] = &dto.Bucket{
+				UpperBound:      &l.buckets[i],
+				CumulativeCount: &l.cumulative[i],
+			}
+		}
+		out.Histogram = &dto.Histogram{
+			SampleCount: &l.histCount,
+			SampleSum:   &l.histSum,
+			Bucket:      buckets,
+		}
+		return nil
+	}
 	if l.counter {
 		out.Counter = &dto.Counter{Value: &l.value}
 		return nil
@@ -116,6 +136,19 @@ func (s *Subject) scrape() []scrapedLine {
 		}
 		for place := range o.cells {
 			form := &s.cellForms[place]
+			if form.histogram {
+				count, sum, cumulative := o.cells[place].histogramSnapshot()
+				lines = append(lines, scrapedLine{
+					desc:       form.desc,
+					labels:     o.cellLabels[place],
+					histogram:  true,
+					buckets:    form.buckets,
+					cumulative: cumulative,
+					histCount:  count,
+					histSum:    sum,
+				})
+				continue
+			}
 			lines = append(lines, scrapedLine{
 				desc:    form.desc,
 				labels:  o.cellLabels[place],

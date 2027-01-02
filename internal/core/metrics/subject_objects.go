@@ -187,6 +187,11 @@ func (s *Subject) startNumbers(o *object) {
 	s.lives++
 	o.numbersLife = s.lives
 	o.cells = make([]cell, len(s.cellForms))
+	for place := range s.cellForms {
+		if s.cellForms[place].histogram {
+			o.cells[place].initHistogram(s.cellForms[place].buckets)
+		}
+	}
 	o.cellLabels = lineLabels(s.objectLabels(o.name), s.cellDetails)
 }
 

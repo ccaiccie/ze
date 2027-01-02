@@ -49,7 +49,7 @@ func TestDeclarationOutsideTheFormIsRefused(t *testing.T) {
 		{"state with a space", func(d *SubjectDeclaration) { d.States = []string{"not up", "unreadable"} }, "the state \"not up\" is not a word"},
 
 		{"number without a kind", func(d *SubjectDeclaration) { d.Numbers = number("events_total", NumberUnspecified) }, "it has no kind"},
-		{"number of an unknown kind", func(d *SubjectDeclaration) { d.Numbers = number("events_total", NumberGauge+1) }, "its kind is unknown"},
+		{"number of an unknown kind", func(d *SubjectDeclaration) { d.Numbers = number("events_total", NumberHistogram+1) }, "its kind is unknown"},
 		{"counter without total", func(d *SubjectDeclaration) { d.Numbers = number("events", NumberCounter) }, "a counter must end in _total"},
 		{"raw total without total", func(d *SubjectDeclaration) { d.Numbers = number("bytes", NumberRawTotal) }, "a raw total must end in _total"},
 		{"gauge with total", func(d *SubjectDeclaration) { d.Numbers = number("events_total", NumberGauge) }, "a gauge must not end in _total"},

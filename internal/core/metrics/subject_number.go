@@ -25,11 +25,47 @@ const NoDevice Device = 0
 type cell struct {
 	value atomic.Uint64 // math.Float64bits of the number
 
-	// Only for a raw total: the last reading, and the start of the object that
-	// it belongs to.
-	readMu sync.Mutex
-	start  uint64
-	last   uint64
+	// Only for a raw total and histograms: guarded by readMu so updates and
+	// snapshots are atomic together.
+	readMu       sync.Mutex
+	start        uint64
+	last         uint64
+	bounds       []float64
+	bucketCounts []uint64
+	histCount    uint64
+	histSum      float64
+}
+
+func (c *cell) initHistogram(bounds []float64) {
+	c.bounds = bounds
+	c.bucketCounts = make([]uint64, len(bounds))
+}
+
+func (c *cell) observe(v float64) {
+	c.readMu.Lock()
+	for i, bound := range c.bounds {
+		if v <= bound {
+			c.bucketCounts[i]++
+			break
+		}
+	}
+	c.histCount++
+	c.histSum += v
+	c.readMu.Unlock()
+}
+
+func (c *cell) histogramSnapshot() (count uint64, sum float64, cumulative []uint64) {
+	c.readMu.Lock()
+	count = c.histCount
+	sum = c.histSum
+	cumulative = make([]uint64, len(c.bucketCounts))
+	var running uint64
+	for i, n := range c.bucketCounts {
+		running += n
+		cumulative[i] = running
+	}
+	c.readMu.Unlock()
+	return count, sum, cumulative
 }
 
 func (c *cell) load() float64 { return math.Float64frombits(c.value.Load()) }
@@ -68,6 +104,11 @@ func (g subjectGauge) Set(value float64)  { g.cell.store(value) }
 func (g subjectGauge) Inc()               { g.cell.add(1) }
 func (g subjectGauge) Dec()               { g.cell.add(-1) }
 func (g subjectGauge) Add(amount float64) { g.cell.add(amount) }
+
+// subjectHistogram is the handle of a histogram.
+type subjectHistogram struct{ cell *cell }
+
+func (h subjectHistogram) Observe(value float64) { h.cell.observe(value) }
 
 // RawTotal is the handle of a raw total: a count of the kernel or of VPP, which
 // can set it back. The scrape shows what Ze has seen it gain, so the number is
@@ -146,6 +187,15 @@ func (s *Subject) GaugeOf(name ObjectName, numberType string, options ...string)
 		return nopGauge{}, false
 	}
 	return subjectGauge{cell: c}, true
+}
+
+// HistogramOf returns the handle of a histogram of one object, as CounterOf does.
+func (s *Subject) HistogramOf(name ObjectName, numberType string, options ...string) (Histogram, bool) {
+	c, _ := s.cellOf(name, s.cellPlace(NumberHistogram, numberType, options))
+	if c == nil {
+		return nopHistogram{}, false
+	}
+	return subjectHistogram{cell: c}, true
 }
 
 // RawTotalOf returns the handle of a raw total of one object, as CounterOf does.

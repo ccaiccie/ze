@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -41,7 +42,11 @@ const (
 	NumberRawTotal
 	// NumberGauge can fall.
 	NumberGauge
+	// NumberHistogram observes distributions in fixed buckets.
+	NumberHistogram
 )
+
+const histogramBucketsMax = 64
 
 // String names the kind for the text of a refusal.
 func (k NumberKind) String() string {
@@ -52,10 +57,20 @@ func (k NumberKind) String() string {
 		return "raw total"
 	case NumberGauge:
 		return "gauge"
+	case NumberHistogram:
+		return "histogram"
 	case NumberUnspecified:
 		return "number without a kind"
 	}
 	return "number of an unknown kind"
+}
+
+// metricKind collapses counter kinds that share the Prometheus Counter type.
+func (k NumberKind) metricKind() NumberKind {
+	if k == NumberRawTotal {
+		return NumberCounter
+	}
+	return k
 }
 
 // SubjectDeclaration is what an owner says once about a subject. The names in
@@ -91,6 +106,9 @@ type NumberDeclaration struct {
 	Kind NumberKind
 	// Details tell the lines of this number apart inside one object.
 	Details []DetailDeclaration
+	// Buckets are the strictly increasing finite upper bounds (excluding +Inf)
+	// when Kind is NumberHistogram. Empty for all other kinds.
+	Buckets []float64
 }
 
 // DetailDeclaration is a label of a number with its closed list of values.
@@ -104,6 +122,7 @@ type DetailDeclaration struct {
 // text, and the kind, which the end of the name decides (NumberDeclaration.check).
 type subjectName struct {
 	target string
+	kind   NumberKind
 	help   string
 	desc   *prometheus.Desc
 }
@@ -116,8 +135,10 @@ type numberForm struct {
 
 // cellForm is what one line of a number has in common for all objects.
 type cellForm struct {
-	desc    *prometheus.Desc
-	counter bool
+	desc      *prometheus.Desc
+	counter   bool
+	histogram bool
+	buckets   []float64
 }
 
 // MustDeclareSubject declares a subject of this process. An owner calls it
@@ -182,6 +203,9 @@ func (set *subjectSet) admitName(name string, wanted subjectName) (subjectName, 
 		if held.target != wanted.target {
 			return subjectName{}, fmt.Errorf("the name %s belongs to the target %q", name, held.target)
 		}
+		if held.kind != wanted.kind {
+			return subjectName{}, fmt.Errorf("the name %s belongs to a %s", name, held.kind)
+		}
 		return held, nil
 	}
 	return wanted, nil
@@ -192,19 +216,29 @@ func (set *subjectSet) admitName(name string, wanted subjectName) (subjectName, 
 func scrapeNamesOf(d *SubjectDeclaration) map[string]subjectName {
 	target := strings.ReplaceAll(d.Target, "_", " ")
 	names := make(map[string]subjectName, 1+len(d.Numbers))
-	add := func(dataType, help string) {
+	add := func(dataType string, kind NumberKind, help string) {
 		name := scrapeName(d.Target, dataType)
-		names[name] = subjectName{target: d.Target, help: help, desc: prometheus.NewDesc(name, help, nil, nil)}
+		names[name] = subjectName{
+			target: d.Target,
+			kind:   kind.metricKind(),
+			help:   help,
+			desc:   prometheus.NewDesc(name, help, nil, nil),
+		}
 	}
-	add(labelState, "Which state each "+target+" is in, for each subject (about): 1 for the state that holds, 0 for the others.")
+	add(labelState, NumberGauge, "Which state each "+target+" is in, for each subject (about): 1 for the state that holds, 0 for the others.")
 	for i := range d.Numbers {
 		number := &d.Numbers[i]
 		unit := strings.ReplaceAll(strings.TrimSuffix(number.Type, totalSuffix), "_", " ")
-		if number.Kind == NumberGauge {
-			add(number.Type, "Current "+unit+" of each "+target+", for each subject (about).")
-			continue
+		switch number.Kind {
+		case NumberGauge:
+			add(number.Type, number.Kind, "Current "+unit+" of each "+target+", for each subject (about).")
+		case NumberHistogram:
+			add(number.Type, number.Kind, "Distribution of "+unit+" of each "+target+", for each subject (about).")
+		case NumberCounter, NumberRawTotal:
+			add(number.Type, number.Kind, "Count of "+unit+" of each "+target+", for each subject (about).")
+		case NumberUnspecified:
+			panic("BUG: metrics: number without a kind reached scrapeNamesOf")
 		}
-		add(number.Type, "Count of "+unit+" of each "+target+", for each subject (about).")
 	}
 	return names
 }
@@ -271,8 +305,14 @@ func newSubject(d *SubjectDeclaration, names map[string]subjectName, source cloc
 		for at := range number.Details {
 			number.Details[at].Options = slices.Clone(number.Details[at].Options)
 		}
+		number.Buckets = slices.Clone(number.Buckets)
 		s.numbers = append(s.numbers, numberForm{NumberDeclaration: number, first: len(s.cellForms)})
-		form := cellForm{desc: names[scrapeName(d.Target, number.Type)].desc, counter: number.Kind != NumberGauge}
+		form := cellForm{
+			desc:      names[scrapeName(d.Target, number.Type)].desc,
+			counter:   number.Kind == NumberCounter || number.Kind == NumberRawTotal,
+			histogram: number.Kind == NumberHistogram,
+			buckets:   number.Buckets,
+		}
 		choices := detailChoices(number.Details)
 		s.cellDetails = append(s.cellDetails, choices...)
 		for _, choice := range choices {
@@ -391,9 +431,39 @@ func (n *NumberDeclaration) check(labels []string) error {
 	if err := n.checkShape(labels); err != nil {
 		return err
 	}
+	if err := n.checkBuckets(); err != nil {
+		return err
+	}
 	for i := range n.Details {
 		if err := n.Details[i].checkOptions(); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func (n *NumberDeclaration) checkBuckets() error {
+	if n.Kind != NumberHistogram {
+		if len(n.Buckets) != 0 {
+			return fmt.Errorf("only a histogram has buckets, and this is a %s", n.Kind)
+		}
+		return nil
+	}
+	if len(n.Buckets) == 0 {
+		return errors.New("a histogram needs at least one bucket")
+	}
+	if len(n.Buckets) > histogramBucketsMax {
+		return fmt.Errorf("a histogram can have at most %d buckets", histogramBucketsMax)
+	}
+	for i, bound := range n.Buckets {
+		if math.IsNaN(bound) {
+			return fmt.Errorf("bucket %d is not a finite number", i)
+		}
+		if math.IsInf(bound, 0) {
+			return fmt.Errorf("bucket %d is not a finite number", i)
+		}
+		if i > 0 && bound <= n.Buckets[i-1] {
+			return fmt.Errorf("buckets must strictly increase, and bucket %d (%v) does not", i, bound)
 		}
 	}
 	return nil
@@ -418,6 +488,15 @@ func (n *NumberDeclaration) checkShape(labels []string) error {
 		if total {
 			return errors.New("a gauge must not end in _total")
 		}
+	case NumberHistogram:
+		if total {
+			return errors.New("a histogram must not end in _total")
+		}
+		for _, suffix := range [...]string{"_bucket", "_sum", "_count"} {
+			if strings.HasSuffix(n.Type, suffix) {
+				return errors.New("a histogram must not end in _bucket, _sum or _count")
+			}
+		}
 	case NumberUnspecified:
 		return errors.New("it has no kind")
 	default: // Any small number converts to a NumberKind.
@@ -426,6 +505,9 @@ func (n *NumberDeclaration) checkShape(labels []string) error {
 	taken := slices.Clone(labels)
 	for i := range n.Details {
 		detail := &n.Details[i]
+		if n.Kind == NumberHistogram && detail.Label == "le" {
+			return errors.New("a histogram cannot have the detail label \"le\"")
+		}
 		if err := checkLabel(detail.Label, taken); err != nil {
 			return err
 		}

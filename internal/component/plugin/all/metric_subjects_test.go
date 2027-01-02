@@ -87,6 +87,11 @@ func assertSubjectForm(t *testing.T, which string, form *metrics.SubjectForm) {
 	for i := range form.Numbers {
 		number := &form.Numbers[i]
 		assert.True(t, strings.HasPrefix(number.Name, "ze_"+form.Target+"_"), "%s: %s does not start with its target", which, number.Name)
+		assert.False(t, number.Counter && number.Histogram, "%s: %s cannot be both counter and histogram", which, number.Name)
 		assert.Equal(t, number.Counter, strings.HasSuffix(number.Name, "_total"), "%s: %s: a counter ends in _total, and nothing else does", which, number.Name)
+		if number.Histogram {
+			assert.NotEmpty(t, number.Buckets, "%s: %s: a histogram needs buckets", which, number.Name)
+			assert.NotContains(t, number.Details, "le", "%s: %s: le is reserved for histogram buckets", which, number.Name)
+		}
 	}
 }

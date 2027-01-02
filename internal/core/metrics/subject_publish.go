@@ -30,10 +30,12 @@ type SubjectForm struct {
 
 // NumberForm is one number of a subject in the scrape.
 type NumberForm struct {
-	Name    string
-	Help    string
-	Counter bool     // and not a gauge
-	Details []string // the labels that follow those of the object
+	Name      string
+	Help      string
+	Counter   bool // and not a gauge or histogram
+	Histogram bool
+	Buckets   []float64
+	Details   []string // the labels that follow those of the object
 	// Lines has the options of each line, one for each of Details. The lines of
 	// all numbers together have the places of ObjectReading.Numbers.
 	Lines [][]string
@@ -71,7 +73,13 @@ func (s *Subject) Form() SubjectForm {
 	for i := range s.numbers {
 		number := &s.numbers[i]
 		name := scrapeName(s.target, number.Type)
-		shown := NumberForm{Name: name, Help: s.names[name].help, Counter: number.Kind != NumberGauge}
+		shown := NumberForm{
+			Name:      name,
+			Help:      s.names[name].help,
+			Counter:   number.Kind == NumberCounter || number.Kind == NumberRawTotal,
+			Histogram: number.Kind == NumberHistogram,
+			Buckets:   slices.Clone(number.Buckets),
+		}
 		for at := range number.Details {
 			shown.Details = append(shown.Details, number.Details[at].Label)
 		}
