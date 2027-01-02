@@ -41,18 +41,32 @@ Done in local `main` commits (2 January, **NOT YET PUSHED**; `origin/main` is `1
 - Fix I (`31dcf71922`): `internal/le/completion/budget_test.go` (build test binary with `zone_scoped` like `bin/le`). Approved by independent `ze-test-judge`; verified `TestCompletionCallbackAnswersWithinBudget` passed.
 - Fix H (`24dda2568f`): RADIUS interop nightly (`0/9` -> `9/9`). Fixed in `internal/le/interoplab/radius/{radius.go,checkers.go,check_login_service.go,radius_test.go,check_login_service_test.go}` and `test/interop-radius/{site-default,mods-ze-request-log}` (`ze.log.daemon.startup=debug`, `waitRADIUSServerUp` after `localop` silence controls, and `Tmp-String-3` wire `NAS-IP-Address` capture before FreeRADIUS `rlm_preprocess`). Verified: `radius` unit tests + scoped lint passed (0 issues), and all `9/9` `interop-radius` scenarios passed against FreeRADIUS on `Rex Claude`.
 
+- Fix L (`f56a5de2c6`): `internal/le/arch/nameresolution/allowlist.go` (allowlisted local unix dialer in `internal/component/ike/dataplane/rules_sign_linux.go`, `symNetDialer`). Verified: `./le arch name-resolution check`, `internal/le/arch/nameresolution/` unit suite, and `golangci-lint` (0 issues) passed.
+- Fix P (`75e3dc42f7`): `internal/le/test/functional/suites.go` (declared `needContainerProbe` on `suiteFirewall`). Verified: `TestEverySuiteDeclaresTheSecondaryBinariesItsCIFilesReference` and `golangci-lint` (0 issues) passed.
+- Fix N (`5613945b8b`): `internal/component/firewall/engine.go` (moved `startDeviceWorker` into `p.OnStarted` with `atomic.Pointer[deviceWorker]`). Verified: `TestNoRunnerHasPreStage1SideEffectsAST`, `internal/component/firewall/` Linux unit suite, and `golangci-lint` (0 issues) passed on `Rex Claude`.
+- Fix O (`1399efa4ea`): `internal/plugins/completion/testdata/ze.{bash,zsh,fish,nushell}.golden` (added registered `ipsec` / `hold remove` root command). Verified: `TestZeCompletionScriptsUnchanged` (Mac & `Rex Claude`) and blinded `ze-test-judge` (`APPROVE`).
+- Fix Q (`74f3d7f5a3`): `test/plugin/log-level-commit-with-bgp.ci` and `test/plugin/log-level-commit-without-bgp.ci` (added `# accept-only:` annotations). Verified: `TestCIAcceptOnlyLint` passed on `Rex Claude`.
+- Fix K (`3aac3d1ac5`): `internal/plugins/vrrp/cardwatch_test.go` (`assert-nothing` error check) and `internal/component/bgp/plugins/rib/attribute_reuse_readers_test.go` (`// sleep(poll-interval):` annotation). Verified: `./le test sensitivity check` (`assert-nothing` green, `attribute_reuse_readers_test.go` cleared), `vrrp` + `rib` Linux unit suites, and `golangci-lint` (0 issues) passed.
+- Guard annotations (`083e799017`): `internal/component/ike/engine/apply.go` (`retryNodeWideFinalEntry`) and `internal/component/managed/hub/managed_tasks_divergence.go` (`RunDivergenceAdopt`). Verified: `./le arch refuse-by-default check` (`0 refused, OK` on Mac & `Rex Claude`), `ike/engine` + `managed/hub` Linux unit suites, and `golangci-lint` (0 issues) passed.
+- Fix M1–M3 (`6f8fce191e`): `internal/component/cli/model_test.go` (`windowOutcome`, `windowCountdown`), `internal/component/web/testdata/handler/post-cli.txt` (`89` to `91` implied items after `11f77e4c50` added `bgp:local-addresses`), and `internal/component/cli/sshclient/{answer.go,answer_frame_optin_test.go}` (`ErrAnswerTruncated` on empty stdout + `io.ErrUnexpectedEOF`). Verified: `cli` + `sshclient` Linux unit suites, `TestWebHandlerGoldenOutput/post-cli`, `plugin 64 answer-truncation-detected`, `golangci-lint` (0 issues), and blinded `ze-test-judge` (`APPROVE` for `post-cli.txt`).
+- Fix J (`be5eb214ec`): `internal/plugins/firewall/nft/{network_instance_integration_linux_test.go,binding_integration_linux_test.go}` and `internal/plugins/firewall/vpp/{restored_linux.go,settled_linux_test.go,restored_linux_test.go}` (removed unused `retryInterval` and `count` parameters for `unparam` lint). Verified on `Rex Claude`: `golangci-lint` across standard, `GOOS=linux, integration`, and `capability` flavors (0 issues) and `internal/plugins/firewall/vpp/` Linux `-race` unit suite passed.
+- Fix R (`a809025d72`): `internal/component/iface/register_backend_switch.go` and `internal/component/iface/backend_switch_test.go` (registered `interface-instance-backend-switch` via `config.RegisterCandidateVerifier` to refuse switching interface backend alongside a named network instance at reload verify). Verified on `Rex Claude`: `./le arch refuse-by-default check`, `golangci-lint` (0 issues), `TestVerifyPluginConfigMapTransitionBackendSwitch`, full `internal/component/iface/` Linux `-race` suite, and `ni-vpp-refused` (`PASS`).
+- Fix M (`a3a885c34b`): extracted `internal/le/test/deployment/ipsecguest/` leaf package (`tunnel.go`, `parse.go`, `judge.go`, `guest_test.go`) and updated `internal/le/test/deployment/` + `internal/le/test/qemu/` (`vppunitipsec.go`, `vppunitipsec_test.go`) to drop the `internal/le/test/qemu -> internal/le/test/deployment` edge. Verified on `Rex Claude`: `TestZoneScopedLeLinksNoOtherZoneAndInputsCoverEveryDep`, `ipsecguest`/`deployment`/`qemu` unit suites, and `golangci-lint` across all flavors (0 issues) passed.
+- Fix T (`307936850f`): `internal/component/bgp/reactor/{peer_replacement.go,reactor_connection.go,peer_replacement_listener_test.go}` and `docs/architecture/behavior/peer-lifecycle.md` (`replacementForListenerInInstanceLocked`, `listenerClaimantsForBindingInInstance` counting leaving replacements) so custom-port sole-claimant listeners wait on peer replacement and `lg-simulated-network` does not receive `Cease / Connection Rejected` during startup rebuild. Verified on `Rex Claude`: `golangci-lint` across all flavors (0 issues), targeted reactor replacement/listener unit tests, and `lg-simulated-network` (`5/5 PASS`).
+
 Active owners notified in Rex panes (2 January):
 
 - Win 5 (website/`gh-pages` session): 4 red homepage browser tests (`internal/le/site/browsertest`) + missing `request-fleet-tool-id-run` doc in Shard 7.
 - Win 9 (fleet+website session): missing `request-fleet-tool-id-run` doc in Shard 7.
-- Win 3 (ECMP+sleeps session): heads-up on `TestTheRealCheckoutPassesTheRatchet` (246 vs 244).
+- Win 3 / W4 (ECMP+sleeps session): heads-up on `TestTheRealCheckoutPassesTheRatchet` / dirty test sleeps (`245` vs `244`; our `rib` sleep was fixed in `3aac3d1ac5`).
+- W5 (`spec-commit-monitored` session): FYI sent regarding `model_test.go`, `post-cli.txt`, and `sshclient/answer.go` fallout from `11f77e4c50`/`spec-commit-monitored` before taking Fix M1–M3.
 
 Already committed on local `main` by Review W3 (not pushed):
 
 - `dd4de9a38a` (`dnsresolver` cache), `5c8a15c9f1` (`rsvpte` FRR merge), `b0cf1218bf` (`bmp` `RouteMonitoring` cap), `f008679c05` (`exposedsurface` AST gate + 5 shipped sites in `entries.go`).
-- Unapproved W3 FYI (not touched): `AGENTS.md` is out of sync with `ai/INSTRUCTIONS.md` under Core Architecture (missing "a Prometheus metric"; needs `./le ai sync update` if approved).
+- Fix U check: `AGENTS.md` was already in sync with `ai/INSTRUCTIONS.md` (nothing to update).
 
-In progress: nothing belonging to this role; 10 local fix commits await Thomas's push order.
+In progress: nothing belonging to this role; all approved CI/test fixes are committed locally on `main` and await Thomas's push order. Note: untracked scratch file `internal/le/build/release/register_vpp_test_deb.go` (overwritten with `//go:build ignore`) remains on the Mac checkout for manual removal by Thomas (`rm` hook blocks `_test` filenames).
 
 Not done, and the spec that owns it: the three BGP and OSPF interop failures, in
 `plan/release/validation/spec-interop-suite-red.md`, "1 January 2027".
@@ -68,7 +82,7 @@ Confirmed against FreeRADIUS on `Rex Claude` and fixed in `24dda2568f`:
 
 All 12 shards failed in `53274103829`. Table below tracks the rows previously listed plus remaining unowned/owned failures observed in `53274103829`:
 
-| Test / Gate | Cause / Owner | Status after `24dda2568f` (local `main`, unpushed) |
+| Test / Gate | Cause / Owner | Status after `307936850f` (local `main`, unpushed) |
 |---|---|---|
 | `TestWriteUpdateBodySendsBridgeOriginatedSet` | `initReactorMetrics` seeds `"default"` at 0 | **Fixed locally** (`bf4d266787`) |
 | `TestStandaloneRefreshAnswerPrecedesItsEvents`, `TestStandaloneHeldEventsAreNeverLost` | `holdTestBatch` used `peer.address` | **Fixed locally** (`dda8988607`) |
@@ -79,12 +93,21 @@ All 12 shards failed in `53274103829`. Table below tracks the rows previously li
 | `TestTheErrorInventoryCheckIsListedInTheGateMap` | `metricform/register.go` lacked `// ze point: none` | **Fixed locally** (`05cb511afc`) |
 | `TestIntegrationNeighbourWatchSeesPreexistingEntry` | Unsolicited IPv6 ND chatter on veth (`shard 3` sensitivity) | **Fixed locally** (`35642cda32`) |
 | `TestCompletionCallbackAnswersWithinBudget` | Built without `zone_scoped` unlike `bin/le` | **Fixed locally** (`31dcf71922`) |
-| `TestTheRealCheckoutPassesTheRatchet` (`shard 8`) | Sleep ratchet (246 vs 244); Win 3 notified; see `plan/handover/2026-12-30-test-sleeps-and-pool-shards.md` | Still open unless recent sleep cleanups brought count <= 244 |
-| Homepage browser tests (`TestFrontPageReachesAllOfTheHomePage`, `TestHomeOpeningShowsOverviewAndRecording`, `TestHomepageRouterLabStartsOnClick`, `TestRouterLabResumeFollowsTheLabBuild`) | Website/`gh-pages`; Win 5 notified | Still red in `53274103829` (`shard 8`) |
-| `TestAPublishedNarrowScopeJudgesOnlyThatPackage`, `TestAPublishedWidenedScopeStillFallsBackToTheWorkingTree`, `TestReportAnswersTheWholeTreeAtExitZero` (`shard 8`, `11`; also `TestThisCheckoutPassesTheGate` `arch/nameresolution` + `arch enumeration check` `shard 4`) | Not diagnosed | Still red in `53274103829` |
-| `TestZoneScopedLeLinksNoOtherZoneAndInputsCoverEveryDep`, `TestModelHasNoPerFeatureViewField`, `TestEditorMountGeneralAddressesUnchanged`, `TestWebHandlerGoldenOutput`, `TestNoRunnerHasPreStage1SideEffectsAST`, `TestZeCompletionScriptsUnchanged`, `TestEverySuiteDeclaresTheSecondaryBinariesItsCIFilesReference`, `TestCIAcceptOnlyLint`, `add-record 48`, `terminal-state 49` (`shard 8`–`12`) | Various owners (web, plugin/all, cmd/ze, completion, cli) | Still red in `53274103829` |
+| `TestTheRealCheckoutPassesTheRatchet` (`shard 8`), `./le test sensitivity check` (`shard 3`) | `vrrp` `assert-nothing` error check + `rib` poll sleep fixed in `3aac3d1ac5`; remaining `unexplained-sleep` count (`245` vs `244`) belongs to W4 / other tree edits | `vrrp` & `rib` **fixed locally** (`3aac3d1ac5`); `245` vs `244` open with W4 |
+| Homepage browser tests (`TestFrontPageReachesAllOfTheHomePage`, `TestHomeOpeningShowsOverviewAndRecording`, `TestHomepageRouterLabStartsOnClick`, `TestRouterLabResumeFollowsTheLabBuild`) | Website/`gh-pages`; Win 5 notified | Still red / owned by website session |
+| `TestThisCheckoutPassesTheGate` `arch/nameresolution` (`rules_sign_linux.go`) | Unallowlisted local unix dialer `symNetDialer` | **Fixed locally** (`f56a5de2c6`) |
+| `TestZoneScopedLeLinksNoOtherZoneAndInputsCoverEveryDep` | `internal/le/test/qemu -> internal/le/test/deployment` dependency | **Fixed locally** (`a3a885c34b`) |
+| `TestModelHasNoPerFeatureViewField`, `TestWebHandlerGoldenOutput/post-cli`, `plugin 64 answer-truncation-detected` | `spec-commit-monitored` / `11f77e4c50` (`bgp:local-addresses`) fallout | **Fixed locally** (`6f8fce191e`, `post-cli.txt` approved by `ze-test-judge`) |
+| `TestNoRunnerHasPreStage1SideEffectsAST` | `internal/component/firewall/engine.go` started device worker before `Stage 1` | **Fixed locally** (`5613945b8b`) |
+| `TestZeCompletionScriptsUnchanged` | Completion goldens missing `ipsec` (`hold remove`) | **Fixed locally** (`1399efa4ea`, approved by `ze-test-judge`) |
+| `TestEverySuiteDeclaresTheSecondaryBinariesItsCIFilesReference` | `suiteFirewall` missing `needContainerProbe` | **Fixed locally** (`75e3dc42f7`) |
+| `TestCIAcceptOnlyLint` | `test/plugin/log-level-commit-*.ci` missing `# accept-only:` | **Fixed locally** (`74f3d7f5a3`, test passed on `Rex Claude`) |
+| `./le go lint run` (`shard 1`: `firewall/nft`, `firewall/vpp`) | Unused parameters (`unparam`) in `nft` and `vpp` helpers | **Fixed locally** (`be5eb214ec`) |
+| `./le arch refuse-by-default check` (`shard 6`) | Unannotated guards in `ike/engine/apply.go` and `managed/hub/managed_tasks_divergence.go` | **Fixed locally** (`083e799017`, `0 refused, OK`) |
+| `ni-vpp-refused` (`1285`), `ipsec-local-address-type-change` (`reload 110`) | `iface` backend-switch candidate verifier missing for `ni-vpp-refused`; `ipsec-local-address-type-change` passed 2/2 on `HEAD` | `ni-vpp-refused` **fixed locally** (`a809025d72`); `ipsec-local-address-type-change` green `2/2` on `Rex Claude` |
+| `lg-simulated-network` (`1031`, intermittent) | Custom-port sole-claimant listener refused connections (`Cease / Connection Rejected`) during startup rebuild replacement | **Fixed locally** (`307936850f`, verified `5/5 PASS` on `Rex Claude`) |
 | `TestRouteSentWithAFullTableIsNotSentAgain` (`shard 8`) | Prior test table state leak | Fixed locally on `main` (`9c669f949c`, unpushed) |
-| `./le go lint run` (`shard 1`: `firewall/nft`, `firewall/vpp`), `./le rfc check` (`shard 2`), `./le test sensitivity check` (`shard 3`), `./le arch refuse-by-default check` & `./le doc wiring` (`shard 6`), `./le test health check` & `./le doc check all` (`shard 7`), `./le site facts check` & `./le doc check links` (`shard 8`), `./le test functional plugin` & `./le test functional gating` (`shard 13`) | Separate session owners (`firewall` `8a44505c02`, `./le rfc check` passed locally after `fd08469901`, `site` `9c65642c3b`, `spec-refused-commit-changes-nothing` `shard 13`) | Red in `53274103829`; several have subsequent local commits |
+| Remaining non-owned / other CI shard failures (`shard 7` docs / `TestAPublishedNarrowScopeJudgesOnlyThatPackage`, `shard 8` `TestReportAnswersTheWholeTreeAtExitZero` / `site`, `shard 13` functional gating) | Separate session owners (`site` `2fa7ca280b`, etc.) | Owned by separate sessions |
 
 ## Remaining 3: other findings, none approved
 
@@ -99,8 +122,8 @@ All 12 shards failed in `53274103829`. Table below tracks the rows previously li
   `TestHeldRoutesComeBack`, `TestVPPStartupRuntimeGatesReadinessAndStats` (nil pointer),
   a MAC restore test that picks `ip6tnl0`, and a perf check that cannot detect a
   regression yet.
-- `lg-simulated-network` (intermittent), and `TestWebConfigJourneyOwnsStartup` (web not
-  ready within 3 seconds).
+- `TestWebConfigJourneyOwnsStartup` (web not ready within 3 seconds). (`lg-simulated-network`
+  is now fixed in `307936850f`.)
 
 ## Notes
 
