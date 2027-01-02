@@ -22,7 +22,7 @@ const failureLogReadMax = 20 * time.Second
 
 // failurePeers is every peer an IPsec scenario can start, in the order a reader
 // wants them: Ze first, then the peer it talks to, then the boxes on the path.
-var failurePeers = []string{zePeer, swanPeer, natPeer, frrPeer}
+var failurePeers = []string{zePeer, swanPeer, natPeer, frrPeer, lanPeer}
 
 // peerLogTail is one peer's log tail, or the reason it could not be read.
 type peerLogTail struct {

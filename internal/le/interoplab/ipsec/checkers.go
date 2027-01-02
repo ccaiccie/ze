@@ -45,9 +45,13 @@ type scenarioCheck struct {
 	// starts it again and keeps the container: without that the network namespace, and every
 	// rule in it, would end with the process.
 	restartsZe bool
+	// needsLANHost marks a scenario that runs a third container (lanPeer, natImage) behind
+	// Ze so forwarded LAN traffic traverses Ze without strongSwan's own SPD.
+	needsLANHost bool
 }
 
 var scenarioCheckers = map[string]scenarioCheck{
+	"all-traffic-of-a-lan":             {run: checkAllTrafficOfALAN, needsLANHost: true},
 	"child-rekey":                      {run: checkChildRekey},
 	"child-rekey-life-bytes":           {run: checkChildRekeyLifeBytes},
 	"child-rekey-narrowing":            {run: checkChildRekeyNarrowing},

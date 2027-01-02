@@ -182,6 +182,11 @@ type innerSelectorGuard struct {
 	// configured is the peer's configured traffic selectors, each as the policy pair it
 	// installs in this node's orientation (configuredPairs).
 	configured []policyPair
+	// configuredSelectors retains the peer's configured traffic selectors with their
+	// configured numbers so runtime warnings name the matching selector number.
+	configuredSelectors []ipsec.TrafficSelectorPolicy
+	// virtualIPBound records whether the peer binds a virtual-ip-pool.
+	virtualIPBound bool
 	// configuredHost is the pair a transport-mode connection installs between the two
 	// connection's two addresses for every protocol and every port, the pair the connect
 	// cycle measured, or nil when the SA carries no address on one side (configuredHostPair).

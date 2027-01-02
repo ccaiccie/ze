@@ -129,6 +129,8 @@ reports that boolean under `child-sa.esn` in `show vpn ipsec` (RFC 7296 Section
 
 **Metrics and the health check live in the engine package.** They query engine
 internal state, and the host metric registration pattern already does the same.
+The `ipsec` health row exists while the configuration holds `vpn`, never because
+the engine runs: a configured engine that does not run reads down.
 
 **Monitoring uses the event bus, not polling.** SA lifecycle events are already
 emitted, so the monitor registers a streaming handler and subscribes.
@@ -317,3 +319,34 @@ is rekeyed.
 real handshake with Ze, then sends one correctly sealed INFORMATIONAL response whose
 payloads do not parse, and the daemon's doctor names that peer while the SA stays up.
 <!-- test: test/ipsec/ike-peer-malformed-doctor.ci -->
+
+## ipsec-tunnel-unnamed and ipsec-tunnel-same-prefix
+
+`checkIPsecTunnelUnnamed` (`tunnel_hold_commit.go`) reports `doctor-ipsec-tunnel-unnamed`
+for every policy-based peer without a `traffic-selector` (and without a `virtual-ip-pool`)
+or with an explicit same-prefix selector. On Linux it explains the up-time LAN and clear
+management drops (plus the down-time leak when another tunnel or `unmatched bypass` can
+carry those packets) and offers both a site-to-site `traffic-selector` fix and the F-1
+`lan-stays-here` `bypass` fix at a free `order` below the peer's `policy-priority` (adjusting
+`policy-priority` to `3` when it is `1`). On Linux it also warns under the same code when a
+selector's remote prefix covers its local prefix (with prefix length shorter than host bits)
+and no earlier `bypass` covers any part of `local -> local`, applying the R-5 guard when
+another policy-based peer's selector meets the local prefix. On VPP (`backend vpp`), it warns
+for unnamed policy-based peers about the WAN half alone (clear WAN-to-router traffic dropped
+on the bound WAN interface) with the site-to-site `traffic-selector` fix and no
+`lan-stays-here` bypass.
+
+When a policy-based Child SA comes up on Linux with an omitted equal-prefix pair
+(`omittedEqualPrefixPairs` in `child.go`, where `child.forwardPolicy && child.IfID == 0`),
+`warnSamePrefixChildSA` logs one `Warn` line (`code=doctor-ipsec-tunnel-same-prefix`) on the
+first install (not on rekeys) and `childPolicyFindingsWithConfig` (`doctor_spd_install.go`)
+emits a `doctor-ipsec-tunnel-same-prefix` warning in `ipsec-spd-install` for as long as the
+tunnel stays up. If the peer was already unnamed, it suggests the F-1 `lan-stays-here` fix;
+if a wider configured selector was narrowed by the far end, it suggests narrower prefixes
+using the most specific covering configured selector number.
+
+<!-- source: internal/component/ike/engine/tunnel_hold_commit.go -- unnamedTunnelWarnings, unnamedTunnelWarningsWithJudge, vppUnnamedTunnelWarnings, firstUnnamedSelector, firstUncoveredCoveredLocal, checkIPsecTunnelUnnamed -->
+<!-- source: internal/component/ike/engine/child.go -- omittedEqualPrefixPairs, samePrefixTunnelDiagnostic, warnSamePrefixChildSA -->
+<!-- source: internal/component/ike/engine/doctor_spd_install.go -- spdInstallCheckDecl, childPolicyFindingsWithConfig -->
+<!-- source: internal/component/ike/engine/register_doctor_codes.go -- codeDoctorIPsecTunnelUnnamed, codeDoctorIPsecTunnelSamePrefix -->
+<!-- test: internal/component/ike/engine/tunnel_hold_test.go TestWhatACommitSaysAboutHolds, TestDoctorNamesAnUnnamedTunnel, TestTunnelWithOnePrefixOnBothSidesIsReported -->

@@ -1,0 +1,243 @@
+# Test: `ze doctor config` and `ze config validate` warn on unnamed policy-based
+# tunnels, covered-local selectors without a bypass, and VPP WAN-half unnamed
+# tunnels, and accept the printed fixes and route-based `vti bind` configs with
+# zero `doctor-ipsec-tunnel-unnamed` warnings.
+# Spec: spec-ipsec-tunnel-for-every-address-drops-the-lan (AC-3, AC-8, A-5).
+#
+# QUESTION: through the real `ze doctor config <file>` and `ze config validate`
+# entry points (YANG parse + plugin registration + doctor engine), do all four
+# defective policy-based configurations report `WARN  [doctor-ipsec-tunnel-unnamed]`
+# with the expected message and fix commands, and do the fixed F-1 and F-2
+# (`vti bind`) configurations validate cleanly with zero unnamed-tunnel warnings?
+# WHY NOT A UNIT TEST: `TestWhatACommitSaysAboutHolds` and
+# `TestDoctorNamesAnUnnamedTunnel` call engine helpers directly; only `ze doctor`
+# and `ze config validate` prove the YANG tree conversion, registered check, and
+# text renderer reach the operator.
+#
+# VALIDATES: AC-3 and AC-8 (wiring test 1) of
+#            spec-ipsec-tunnel-for-every-address-drops-the-lan.
+# PREVENTS: `ze doctor` staying silent on unnamed tunnels, misnaming explicit
+#           same-prefix selectors as "every address", omitting `lan-stays-here` on
+#           covered-local Linux peers, or suggesting `lan-stays-here` on VPP.
+#
+# RED PROOF: remove `unnamedTunnelWarnings` from `checkIPsecTunnelUnnamed`
+# (`internal/component/ike/engine/tunnel_hold_commit.go`): seq=1 through seq=4
+# lose `WARN  [doctor-ipsec-tunnel-unnamed]` and fail.
+
+# XFRM interfaces in route-based.conf are Linux-only YANG nodes. Offline validation needs
+# no kernel capability, so Linux guests run all checks without caps.
+option=needs-linux
+
+# (a) Unnamed policy-based peer under `unmatched discard`.
+tmpfs=unnamed.conf:terminator=EOF_UNNAMED
+vpn {
+	ipsec {
+		unmatched discard
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer head-office {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 127.0.0.1
+				remote-address 127.0.0.2
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_UNNAMED
+
+# (b) Explicit same-prefix selector (`10.0.0.0/8` twice on selector 2).
+tmpfs=same-10.conf:terminator=EOF_SAME10
+vpn {
+	ipsec {
+		unmatched discard
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer head-office {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 127.0.0.1
+				remote-address 127.0.0.2
+				traffic-selector 2 {
+					local { prefix 10.0.0.0/8; }
+					remote { prefix 10.0.0.0/8; }
+				}
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_SAME10
+
+# (c) AC-8 covered-local (`10.0.0.0/24` to `0.0.0.0/0`) without a bypass.
+tmpfs=covered-local.conf:terminator=EOF_COVERED
+vpn {
+	ipsec {
+		unmatched discard
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer head-office {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 127.0.0.1
+				remote-address 127.0.0.2
+				traffic-selector 1 {
+					local { prefix 10.0.0.0/24; }
+					remote { prefix 0.0.0.0/0; }
+				}
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_COVERED
+
+# (d) VPP unnamed policy-based peer (`backend vpp`, A-5 WAN half alone).
+tmpfs=vpp-unnamed.conf:terminator=EOF_VPP
+interface {
+	backend vpp;
+	ethernet wan0 {
+		unit 0 {
+			ipv4 {
+				address [ 192.0.2.1/24 ];
+			}
+		}
+	}
+}
+vpn {
+	ipsec {
+		backend vpp;
+		interface wan0;
+		unmatched bypass;
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer head-office {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 192.0.2.1
+				remote-address 198.51.100.1
+				icmp-error-check false
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_VPP
+
+# (e) Printed F-1 commands applied with `<your LAN>` replaced by `10.2.0.0/24`.
+tmpfs=fixed-f1.conf:terminator=EOF_F1
+vpn {
+	ipsec {
+		unmatched discard
+		policy lan-stays-here {
+			action bypass
+			order 1999
+			local { prefix 10.2.0.0/24; }
+			remote { prefix 10.2.0.0/24; }
+		}
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer head-office {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 127.0.0.1
+				remote-address 127.0.0.2
+				icmp-error-check false
+				traffic-selector 1 {
+					local { prefix 10.2.0.0/24; }
+					remote { prefix 0.0.0.0/0; }
+				}
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_F1
+
+# (f) Route-based (`vti bind` + `0.0.0.0/0` twice).
+tmpfs=route-based.conf:terminator=EOF_F2
+interface {
+	xfrm office-tunnel {
+		if-id 7;
+	}
+}
+vpn {
+	ipsec {
+		unmatched discard
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer head-office {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 127.0.0.1
+				remote-address 127.0.0.2
+				vti { bind office-tunnel; }
+				traffic-selector 1 {
+					local { prefix 0.0.0.0/0; }
+					remote { prefix 0.0.0.0/0; }
+				}
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_F2
+
+# (a) Unnamed policy-based peer under `unmatched discard`.
+cmd=foreground:seq=1:exec=ze doctor config unnamed.conf
+expect=stdout:contains=WARN  [doctor-ipsec-tunnel-unnamed]
+expect=stdout:contains=site-to-site peer head-office
+expect=stdout:contains=While the tunnel is up, this router then drops what the hosts behind it send, and nobody reaches the router itself in the clear, for example over SSH, from the LAN or from the Internet.
+expect=stdout:contains=for a tunnel between two sites: set vpn ipsec site-to-site peer head-office traffic-selector 1 local prefix <the networks behind this router>; set vpn ipsec site-to-site peer head-office traffic-selector 1 remote prefix <the networks behind head-office>
+expect=stdout:contains=or, to send all IPv4 traffic of your LAN through the tunnel
+expect=stdout:contains=set vpn ipsec site-to-site peer head-office traffic-selector 1 local prefix <your LAN>; set vpn ipsec site-to-site peer head-office traffic-selector 1 remote prefix 0.0.0.0/0; set vpn ipsec policy lan-stays-here action bypass; set vpn ipsec policy lan-stays-here local prefix <your LAN>; set vpn ipsec policy lan-stays-here remote prefix <your LAN>; set vpn ipsec policy lan-stays-here order 1999; set vpn ipsec site-to-site peer head-office icmp-error-check false
+
+# (b) Explicit `10.0.0.0/8` twice on selector 2.
+cmd=foreground:seq=2:exec=ze doctor config same-10.conf
+expect=stdout:contains=WARN  [doctor-ipsec-tunnel-unnamed]
+expect=stdout:contains=traffic-selector 2 of site-to-site peer head-office has 10.0.0.0/8 on both sides
+expect=stdout:contains=hosts in 10.0.0.0/8 send to other addresses in 10.0.0.0/8
+expect=stdout:contains=set vpn ipsec site-to-site peer head-office traffic-selector 2 local prefix <your LAN>; set vpn ipsec site-to-site peer head-office traffic-selector 2 remote prefix 10.0.0.0/8
+reject=stdout:contains=every address
+
+# (c) AC-8 covered-local without bypass.
+cmd=foreground:seq=3:exec=ze doctor config covered-local.conf
+expect=stdout:contains=WARN  [doctor-ipsec-tunnel-unnamed]
+expect=stdout:contains=The remote side of traffic-selector 1 of site-to-site peer head-office (0.0.0.0/0) covers its local side (10.0.0.0/24).
+expect=stdout:contains=set vpn ipsec policy lan-stays-here action bypass; set vpn ipsec policy lan-stays-here local prefix 10.0.0.0/24; set vpn ipsec policy lan-stays-here remote prefix 10.0.0.0/24; set vpn ipsec policy lan-stays-here order 1999; set vpn ipsec site-to-site peer head-office icmp-error-check false
+
+# (d) VPP unnamed policy-based peer (WAN half alone, no `lan-stays-here`).
+cmd=foreground:seq=4:exec=ze doctor config vpp-unnamed.conf
+expect=stdout:contains=WARN  [doctor-ipsec-tunnel-unnamed]
+expect=stdout:contains=VPP binds its IPsec policy database to the WAN interface, so when the far end accepts every address, clear traffic from the WAN to this router matches the inbound PROTECT entry while the tunnel is up and is dropped (hosts behind the LAN are unaffected).
+expect=stdout:contains=for a tunnel between two sites: set vpn ipsec site-to-site peer head-office traffic-selector 1 local prefix <the networks behind this router>; set vpn ipsec site-to-site peer head-office traffic-selector 1 remote prefix <the networks behind head-office>
+reject=stdout:contains=lan-stays-here
+
+# (e) Printed F-1 commands applied with `10.2.0.0/24`.
+cmd=foreground:seq=5:exec=ze config validate fixed-f1.conf:exit=0
+expect=stdout:contains=configuration valid
+
+cmd=foreground:seq=6:exec=ze doctor config fixed-f1.conf | json
+expect=stdout:contains="diagnostics":
+reject=stdout:contains=doctor-ipsec-tunnel-unnamed
+
+# (f) Route-based (`vti bind` + `0.0.0.0/0` twice).
+cmd=foreground:seq=7:exec=ze config validate route-based.conf:exit=0
+expect=stdout:contains=configuration valid
+
+cmd=foreground:seq=8:exec=ze doctor config route-based.conf | json
+expect=stdout:contains="diagnostics":
+reject=stdout:contains=doctor-ipsec-tunnel-unnamed

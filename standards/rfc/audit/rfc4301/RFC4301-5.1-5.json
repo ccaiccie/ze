@@ -1,6 +1,13 @@
 {
-  "note": "Re-judged 2026-11-23 by an independent agent after rfc4301_outbound_steps_linux_test.go changed. RFC 4301 Section 5.1 step 3a: \"If there is a match, then process the packet as specified by the matching cache entry, i.e., BYPASS, DISCARD, or PROTECT using AH or ESP.\" TestRFC4301OutboundPacketTakesTheDispositionOfTheEntryItMatches asserts PROTECT (ESP arriving at remote endpoint carrying child.OutboundSPI, XfrmOutNoStates unchanged) and BYPASS (clear delivery, no ESP on raw socket). TestRFC4301OutboundPacketIsDiscardedByTheEntryItMatches asserts operator DISCARD (EPERM, XfrmOutPolBlock +1, not delivered) and catch-all DISCARD on an unmatched port. Verdict stands.",
-  "requirement_sha": "3e509f5a715e6822",
+  "code": {
+    "internal/component/ike/engine/child.go::appendChildDeliveryPolicy": "c2e5fb983698b404",
+    "internal/component/ike/engine/child.go::appendChildOutboundForwardPolicy": "683532a1cd5af347",
+    "internal/component/ike/engine/child.go::warnSamePrefixChildSA": "cd529c2ddda3373f",
+    "internal/component/ike/engine/doctor_spd_install.go::childPolicyFindingsWithConfig": "6eb3e7fb4b320e0c",
+    "internal/component/ike/engine/tunnel_hold_commit.go::unnamedTunnelWarnings": "cf0e1b04e9ed619d"
+  },
+  "note": "Tested (\"then process the packet as specified by the matching cache entry, i.e., BYPASS, DISCARD, or PROTECT using AH or ESP\"): TestRFC4301OutboundPacketTakesTheDispositionOfTheEntryItMatches (positive) and TestRFC4301OutboundPacketIsDiscardedByTheEntryItMatches (negative) in internal/component/ike/engine/rfc4301_outbound_steps_linux_test.go run on real Linux XFRM with distinct prefixes and verify that matching PROTECT emits ESP under the Child SA outbound SPI, matching BYPASS delivers cleartext without ESP, and matching DISCARD (and an unmatched stray port hitting the catch-all) fails with EPERM and XfrmOutPolBlock=1; both tags hold verified mutant discrimination records. Gap (\"If there is a match\"): on Linux XFRM when a policy-based tunnel-mode Child SA at if_id 0 has the same prefix on both sides (such as 0.0.0.0/0 twice, or narrowed to equal prefixes), internal/component/ike/engine/child.go::appendChildOutboundForwardPolicy and appendChildDeliveryPolicy omit the outbound forward and delivery entries because Linux identifies policies by selector, direction and if_id alone, so forwarded packets from hosts behind Ze are dropped in FWD (XfrmInTmplMismatch), decrypted replies re-enter the tunnel, and clear management traffic to Ze is dropped in IN (TestTunnelForEveryAddressCutsTheLANOff); phase 2 adds commit/doctor warnings in unnamedTunnelWarnings, warnSamePrefixChildSA, and childPolicyFindingsWithConfig, while the gap remains until phase 3 refuses unnamed selectors at commit.",
+  "requirement_sha": "ee91051eae68e369",
   "tests": {
     "internal/component/ike/engine/rfc4301_outbound_steps_linux_test.go::TestRFC4301OutboundPacketIsDiscardedByTheEntryItMatches": "10d4473c0943f84d",
     "internal/component/ike/engine/rfc4301_outbound_steps_linux_test.go::TestRFC4301OutboundPacketTakesTheDispositionOfTheEntryItMatches": "10d4473c0943f84d"
@@ -9,5 +16,5 @@
     "internal/component/ike/engine/rfc4301_outbound_steps_linux_test.go::TestRFC4301OutboundPacketIsDiscardedByTheEntryItMatches": "3dd4e913175fac34",
     "internal/component/ike/engine/rfc4301_outbound_steps_linux_test.go::TestRFC4301OutboundPacketTakesTheDispositionOfTheEntryItMatches": "9d6f56dc8764c178"
   },
-  "verdict": "enforced"
+  "verdict": "partial"
 }

@@ -33,7 +33,7 @@ are read in the code unless they say otherwise.
 
 | Moment | Linux kernel | VPP |
 |--------|--------------|-----|
-| The tunnel is up | Yes | Yes. Shown on a real VPP |
+| The tunnel is up | Yes, except for an equal-prefix policy-based Child SA at `if_id` 0 (`0.0.0.0/0` twice, or narrowed to one prefix on both sides), which drops LAN transit and clear management to Ze (`XfrmInTmplMismatch`) and sends decrypted LAN replies back into the tunnel; Ze logs and reports this under `doctor-ipsec-tunnel-same-prefix` | Yes. Shown on a real VPP; an equal-prefix peer drops clear WAN-to-router traffic on the bound WAN interface (`doctor-ipsec-tunnel-unnamed`) |
 | The tunnel is down or not up yet, `unmatched discard` (the default) | Yes, by its hold, apart from the row of an unnamed tunnel | Yes, by the final entry |
 | The same, for a packet that another policy-based tunnel brought | Yes, by the hold, which stands before the delivery entry of each tunnel ([the holds](ipsec-8-ikev2-child-xfrm.md#the-holds)) | VPP has no delivery entry |
 | The same with `unmatched bypass` | Yes, by the hold | No: the packet matches no entry and leaves |

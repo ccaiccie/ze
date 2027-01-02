@@ -752,7 +752,13 @@ interface is checked in FWD at if_id 0, where `xfrmInterfaceExemptions` admits i
 under `unmatched discard`. A pair whose two sides are equal (0.0.0.0/0 to 0.0.0.0/0)
 gets none either: the kernel tells policies apart by selector, direction and if_id,
 never by action or priority, so the entry would replace that pair's inbound forward
-policy (`appendChildOutboundForwardPolicy`). The ownership ledger records the entry's
+policy (`appendChildOutboundForwardPolicy`). Because omitting both the forward entry
+and the delivery entry (`appendChildDeliveryPolicy`) leaves LAN transit and clear
+management dropped while the Child SA is up, `installChildSA` logs one `Warn` line
+(`warnSamePrefixChildSA`, code `doctor-ipsec-tunnel-same-prefix`) on the first
+install when `omittedEqualPrefixPairs` is non-empty (`child.forwardPolicy &&
+child.IfID == 0`), and `childPolicyFindingsWithConfig` reports the same finding in
+`ze show doctor` for as long as that tunnel stays up. The ownership ledger records the entry's
 owner although it asks for no SA (`ownedEntry`, `dataplane/policy_owner.go`). Where
 another peer's forward PROTECT policy has the same selector, that policy is the one in
 the kernel and this entry waits behind it, whichever came first. Neither peer's removal
@@ -2482,7 +2488,8 @@ alone.
 | The same `discard` with an order behind all of these tunnels | The warning `ipsec-discard-behind-tunnels`, with the same order (`outrankedDiscardWarnings`). While both tunnels are up the entry stops nothing. While the one that carries the packets is down it can drop them. The hold of that tunnel does so too, but behind every `bypass`, so the `discard` can stop a packet that a later `bypass` would pass, and the message does not say that the entry can go |
 | A wider `discard` between tunnels: it names other packets too, or one of the peers is unnamed | The warning `ipsec-discard-between-tunnels`. It says that the packets which the first tunnel brings or takes pass, counts the other tunnels before the entry, and names the order before all of them. Behind every tunnel such an entry is silent: there it says what to do with the packets that no tunnel takes |
 | The remote side of one peer, the head office, covers both a network that a spoke reaches through this router and the spoke's own network | A warning with the `bypass` that keeps the spoke's way, `icmp-error-check false` for the head office, and the `policy-priority` of the spoke when it ranks behind (`coveredLocalWarnings`). It prints no prefix for that network, because the overlap Ze knows can cover the network of another tunnel. A head office that names no networks is warned about too: it takes the packets while it is up. It is one warning for each head office, with a few spokes and their count. One selector for each pair of spokes is silent |
-| An unnamed tunnel, beside another one that can bring its packets, or under `unmatched bypass` | A warning, and the same from `ze doctor` (`unnamedTunnelWarnings`, `checkIPsecTunnelUnnamed`) |
+| An unnamed policy-based tunnel (`unnamedTunnelWarnings`, `checkIPsecTunnelUnnamed`) | A warning (`doctor-ipsec-tunnel-unnamed`), and the same from `ze doctor`. On Linux it warns for every unnamed policy-based peer (even under `unmatched discard` alone), explains what is dropped while the tunnel is up (plus any down-time leak when another tunnel or `unmatched bypass` applies), and offers both a site-to-site `traffic-selector` fix and an F-1 `lan-stays-here` `bypass` fix using a free order before the peer (`freeOrderBefore`). On Linux it also warns when a selector's remote side covers its local side without a `bypass` before the peer (omitting concrete local prefixes under R-5 if another peer's selector meets them). On VPP (`vppUnnamedTunnelWarnings`), it warns about the WAN half alone and offers only the site-to-site `traffic-selector` fix |
+| A live Linux policy-based Child SA with one prefix on both sides (`omittedEqualPrefixPairs`) | One `Warn` log line (`warnSamePrefixChildSA`, `code=doctor-ipsec-tunnel-same-prefix`) on initial install (not rekeys), and a warning in `ze show doctor` (`childPolicyFindingsWithConfig`) while the tunnel is up, offering narrower `traffic-selector` prefixes when the peer already named wider selectors or the F-1 fix when unnamed |
 | A tunnel that newly names the packets of the session that commits, its ports included, with no `bypass` in both directions before the peer. A `bypass` with a local port counts only for the port of the session. An unnamed tunnel names nothing, so Ze does not refuse it, although it takes the session when it comes up | A plain commit is refused, with `commit confirmed` and the `bypass` (`refuseTunnelOverSession`, one check of the [commit lockout guard](../config/yang-config-design.md)) |
 
 The warnings have severity `info`, so the commit goes in.
@@ -2496,8 +2503,11 @@ make room. A peer that names a network as its two halves
 names it whole. An earlier `discard` that stops all packets of an entry silences the last three of
 the rows about a `discard`, and a commit gives one entry one warning.
 <!-- source: internal/component/ike/engine/tunnel_hold.go -- trafficOf, peerHolds, tunnelHolds, installHolds, removeHolds, pruneHolds, retryHolds -->
-<!-- source: internal/component/ike/engine/tunnel_hold_commit.go -- deliveredDiscardRefusals, coveredLocalWarnings, unnamedTunnelWarnings, checkIPsecTunnelUnnamed -->
-<!-- source: internal/component/ike/engine/discard_between_tunnels.go -- discardJudge, outrankedDiscards, discardBetweenTunnelsRefusals, outrankedDiscardWarnings -->
+<!-- source: internal/component/ike/engine/tunnel_hold_commit.go -- deliveredDiscardRefusals, coveredLocalWarnings, unnamedTunnelWarnings, unnamedTunnelWarningsWithJudge, vppUnnamedTunnelWarnings, firstUnnamedSelector, firstUncoveredCoveredLocal, checkIPsecTunnelUnnamed -->
+<!-- source: internal/component/ike/engine/discard_between_tunnels.go -- discardJudge, freeOrderBefore, outrankedDiscards, discardBetweenTunnelsRefusals, outrankedDiscardWarnings -->
+<!-- source: internal/component/ike/engine/child.go -- omittedEqualPrefixPairs, samePrefixTunnelDiagnostic, warnSamePrefixChildSA -->
+<!-- source: internal/component/ike/engine/doctor_spd_install.go -- childPolicyFindingsWithConfig -->
+<!-- source: internal/component/ike/engine/register_doctor_codes.go -- codeDoctorIPsecTunnelUnnamed, codeDoctorIPsecTunnelSamePrefix -->
 <!-- source: internal/component/ike/engine/tunnel_hold_session.go -- refuseTunnelOverSession -->
 <!-- source: internal/component/ike/dataplane/dataplane.go -- PriorityUnmatchedXFRMInterface, PriorityTunnelHold, PriorityTunnelDelivery, PriorityTransitGate -->
 <!-- test: internal/component/ike/engine/tunnel_hold_test.go TestHoldsOfAConfiguration, TestRanksDoNotFollowOtherPeers, TestWhatACommitSaysAboutHolds, TestCommitThatNamesItsSession, TestHoldsFollowAReload -->

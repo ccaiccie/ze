@@ -12,6 +12,7 @@ const (
 	codeDoctorIPsecCookieThreshold          = "doctor-ipsec-cookie-threshold"
 	codeDoctorIPsecImplicitDiscard          = "doctor-ipsec-implicit-discard"
 	codeDoctorIPsecTunnelUnnamed            = "doctor-ipsec-tunnel-unnamed"
+	codeDoctorIPsecTunnelSamePrefix         = "doctor-ipsec-tunnel-same-prefix"
 	codeDoctorIPsecNoPMTUDisc               = "doctor-ipsec-no-pmtu-disc"
 	codeDoctorIPsecOverrideGuard            = "doctor-ipsec-override-guard"
 	codeDoctorIPsecSocketPolicy             = "doctor-ipsec-socket-policy"
@@ -125,14 +126,28 @@ var doctorDiagnosticCodes = []diagnostic.CodeMeta{
 	{
 		Code:  codeDoctorIPsecTunnelUnnamed,
 		Title: "An IPsec tunnel does not say which networks are behind it",
-		Description: "The peer has no `traffic-selector` and no `virtual-ip-pool`, or its selector is the same on " +
-			"both sides. Ze drops the traffic of a tunnel that is down only when it knows which networks " +
-			"the tunnel serves. So while this tunnel is down, what another tunnel brings for it leaves " +
-			"this router in the clear, and under `vpn ipsec unmatched bypass` so does what this router " +
-			"and the hosts behind it send. Name the networks: " +
-			"`set vpn ipsec site-to-site peer <name> traffic-selector 1 local prefix <your network>` and " +
-			"`set vpn ipsec site-to-site peer <name> traffic-selector 1 remote prefix <network behind the tunnel>`.",
+		Description: "The peer has no `traffic-selector` and no `virtual-ip-pool`, its selector is the " +
+			"same on both sides, or its remote side covers its local side without a `bypass` for the LAN. " +
+			"On Linux, when a policy-based tunnel comes up with the same prefix on both sides, Ze drops " +
+			"what hosts behind this router send and blocks clear access to this router itself while the " +
+			"tunnel is up; while it is down, what another tunnel brings or what `vpn ipsec unmatched " +
+			"bypass` passes leaves in the clear. When the remote side covers the local side without a " +
+			"`bypass`, traffic between this router and its LAN fails. On VPP, clear traffic from the WAN " +
+			"to this router matches the inbound PROTECT entry and is dropped. Name the networks with " +
+			"`traffic-selector`, or add a `bypass` policy for your LAN before the peer.",
 		Examples: []string{exampleDoctorJSON, "ze show diagnostic doctor-ipsec-tunnel-unnamed"},
+	},
+	{
+		Code:  codeDoctorIPsecTunnelSamePrefix,
+		Title: "A running IPsec tunnel has one prefix on both sides",
+		Description: "A policy-based IPsec Child SA came up on Linux with the same prefix on both " +
+			"sides, either because the peer has no traffic-selector or because the far end " +
+			"narrowed a wider selector to one prefix on both sides. Linux identifies forwarded " +
+			"and inbound policies by their addresses alone, so Ze drops what hosts in that prefix " +
+			"send to other addresses in it, including clear traffic to this router itself such as " +
+			"SSH, and sends answers from the tunnel back into the tunnel. Give the peer distinct " +
+			"local and remote prefixes, or add a bypass policy for your LAN before the peer.",
+		Examples: []string{"ze show doctor", "ze show diagnostic doctor-ipsec-tunnel-same-prefix"},
 	},
 	{
 		Code:  codeDoctorIPsecNoPMTUDisc,

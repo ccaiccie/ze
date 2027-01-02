@@ -1,0 +1,106 @@
+# Test: when a policy-based peer without a `traffic-selector` establishes a
+# Child SA with `0.0.0.0/0` on both sides on Linux XFRM, the daemon logs one
+# Warn line (`code=doctor-ipsec-tunnel-same-prefix`) and `show doctor | json`
+# reports `doctor-ipsec-tunnel-same-prefix` while the tunnel is up.
+# Spec: spec-ipsec-tunnel-for-every-address-drops-the-lan (AC-4, wiring test 2).
+#
+# QUESTION: when a real Linux XFRM Child SA comes up with `0.0.0.0/0` twice on
+# a policy-based peer, does `installChildSA` emit the Warn log line and does
+# `show doctor | json` report `doctor-ipsec-tunnel-same-prefix` through the
+# `ipsec-spd-install` runtime check?
+# WHY NOT A UNIT TEST: `TestTunnelWithOnePrefixOnBothSidesIsReported` exercises
+# `installChildSA` and `childPolicyFindings` directly against a fake dataplane;
+# only a live daemon handshake on Linux XFRM proves the engine wires
+# `installChildSA`, `s.applied`, and `answerSPDInstall` end to end through
+# `show doctor | json`.
+#
+# WHY ONE DATAPLANE AND NOT TWO: as ipsec-forward-entry-readback.ci, the
+# responder runs `ze_test_ike_dataplane=noop` so only the initiator writes the
+# shared kernel XFRM state and SPD.
+#
+# VALIDATES: AC-4 (wiring test 2) of
+#            spec-ipsec-tunnel-for-every-address-drops-the-lan.
+# PREVENTS: a running Linux tunnel with `0.0.0.0/0` on both sides staying
+#           silent in the log or invisible in `show doctor`.
+#
+# RED PROOF: remove `warnSamePrefixChildSA` or `codeDoctorIPsecTunnelSamePrefix`
+# from `childPolicyFindingsWithConfig` (`internal/component/ike/engine/child.go`
+# and `doctor_spd_install.go`): either the stderr Warn assertions or the
+# `show doctor | json` assertion fails.
+
+# bpf: the default `vpn ipsec application-override deny` loads a cgroup setsockopt guard.
+option=needs-linux:caps=net-admin,bpf
+# Serialize against every other real-XFRM ipsec test: the SPD is NODE-WIDE.
+option=exclusive:group=ipsec-xfrm
+option=env:var=ze_test_ike_port:value=$PORT2
+option=env:var=ze_log_ike:value=info
+option=timeout:value=90s
+
+stdin=responder:terminator=EOF_RESPONDER
+vpn {
+	ipsec {
+		unmatched bypass
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer peer-a {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type respond
+				local-address 127.0.0.2
+				remote-address 127.0.0.1
+				icmp-error-check false
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_RESPONDER
+
+stdin=initiator:terminator=EOF_INITIATOR
+bus {
+	endpoint engine-steps {
+		external {
+			run "le mock engine-steps ./engine-steps.json";
+		}
+		encoding json;
+	}
+}
+
+vpn {
+	ipsec {
+		unmatched discard
+		esp-group esp-default { lifetime 3600; proposal 1 { encryption aes256; hash sha256; } }
+		ike-group ike-default { key-exchange ikev2; lifetime 28800; proposal 1 { dh-group 14; encryption aes256; hash sha256; } }
+		site-to-site {
+			peer peer-b {
+				ike-group ike-default
+				esp-group esp-default
+				connection-type initiate
+				local-address 127.0.0.1
+				remote-address 127.0.0.2
+				authentication { mode pre-shared-secret; pre-shared-secret test-key-1234; }
+			}
+		}
+	}
+}
+EOF_INITIATOR
+
+cmd=background:seq=1:exec=env ze_test_ike_dataplane=noop ze -:stdin=responder
+cmd=foreground:seq=2:exec=ze -:stdin=initiator:timeout=80s
+
+# Establishment gate: aes-cbc appears only once IKE_AUTH completes and the
+# Child SA is installed.
+command=show vpn ipsec | json
+expect=output:contains=aes-cbc:timeout=45
+
+command=show doctor | json
+expect=output:matches="code": ?"doctor-ipsec-tunnel-same-prefix",[^}]*"fix": ?"[^"]*lan-stays-here[^"]*",[^}]*"message": ?"The tunnel of site-to-site peer peer-b is up with 0\.0\.0\.0/0 on both sides[^"]*",[^}]*"severity": ?"warning":timeout=25
+
+expect=exit:code=0
+expect=stderr:contains=engine-steps: all steps passed
+expect=stderr:contains=code=doctor-ipsec-tunnel-same-prefix
+expect=stderr:contains=came up with 0.0.0.0/0 on both sides
+expect=stderr:contains=peer=peer-b
+reject=stderr:pattern=panic recovered
+reject=stderr:pattern=fatal error

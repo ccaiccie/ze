@@ -611,6 +611,9 @@ func TestScenarioPlansPreserveTopologyAndInputs(t *testing.T) {
 			"ze-ipsec-nat-plan-test",
 			"ze-ipsec-dns-plan-test",
 		}
+		if scenarioCheckers[source.Name].needsLANHost {
+			wantContainers = append(wantContainers, "ze-ipsec-lan-plan-test")
+		}
 		if !reflect.DeepEqual(plan.Containers, wantContainers) {
 			t.Errorf("%s cleanup containers = %v", source.Name, plan.Containers)
 		}

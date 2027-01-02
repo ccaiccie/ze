@@ -27,6 +27,16 @@ import (
 const (
 	warnCodeDiscardDelivered = "ipsec-discard-drops-delivered"
 	warnCodePeerCoversLocal  = "ipsec-peer-covers-local-network"
+
+	defaultSelectorNumber  = "1"
+	defaultLANBypassName   = "lan-stays-here"
+	peerSubjectPrefix      = "vpn ipsec site-to-site peer "
+	policySetPrefix        = "set vpn ipsec policy "
+	placeholderRouterNets  = "<the networks behind this router>"
+	placeholderRouterAlone = "<the networks behind this router alone>"
+	placeholderYourLAN     = "<your LAN>"
+	wildcardIPv4Text       = "0.0.0.0/0"
+	wildcardIPv6Text       = "::/0"
 )
 
 // namedPeer is one policy-based peer with what the configuration sends through its tunnel.
@@ -251,7 +261,7 @@ func tunnelWarnings(cfg *ipsec.IPsecConfig) []rpc.VerifyWarning {
 	}
 	warnings = append(warnings, outrankedDiscardWarnings(cfg, judge, warned)...)
 	warnings = append(warnings, coveredLocalWarnings(cfg)...)
-	return append(warnings, unnamedTunnelWarnings(cfg)...)
+	return append(warnings, unnamedTunnelWarningsWithJudge(cfg, judge)...)
 }
 
 // coveredSpoke is a spoke whose packets for a local network go into the tunnel of another
@@ -396,34 +406,393 @@ func coveredLocalWarning(head *namedPeer, spokes []*coveredSpoke) rpc.VerifyWarn
 	}
 }
 
-// unnamedTunnelWarnings warns about each tunnel whose networks the configuration does not
-// name, when its traffic can leave in the clear while it is down: another tunnel brings
-// some, or `unmatched bypass` passes what this router and its hosts send.
+// unnamedTunnelWarnings warns about each policy-based tunnel whose networks the
+// configuration does not name, and on Linux also about each selector whose remote side
+// covers its local side without a `bypass` before the peer.
 func unnamedTunnelWarnings(cfg *ipsec.IPsecConfig) []rpc.VerifyWarning {
+	if cfg == nil {
+		return nil
+	}
+	return unnamedTunnelWarningsWithJudge(cfg, newDiscardJudge(cfg))
+}
+
+type unnamedSelectorMatch struct {
+	explicit bool
+	number   string
+	prefix   *net.IPNet
+}
+
+type coveredLocalMatch struct {
+	number string
+	local  *net.IPNet
+	remote *net.IPNet
+}
+
+func selectorNumber(raw string) string {
+	if raw == "" {
+		return defaultSelectorNumber
+	}
+	return raw
+}
+
+func siteToSiteTSPrefix(peerName, selNum string) string {
+	return "set " + peerSubjectPrefix + peerName + " traffic-selector " + selectorNumber(selNum) + " "
+}
+
+func isWildcardPrefix(n *net.IPNet) bool {
+	if n == nil {
+		return true
+	}
+	ones, _ := n.Mask.Size()
+	return ones == 0
+}
+
+func selectorIsUnnamed(ts ipsec.TrafficSelectorPolicy) (*net.IPNet, bool) {
+	if ts.LocalPrefix == nil && ts.RemotePrefix == nil {
+		return anyNetFor(net.IPv4zero), true
+	}
+	if ts.LocalPrefix != nil && ts.RemotePrefix != nil && samePrefix(ts.LocalPrefix, ts.RemotePrefix) {
+		return ts.LocalPrefix, true
+	}
+	return nil, false
+}
+
+// firstUnnamedSelector reports whether a policy-based peer (with no virtual-ip-pool) is
+// unnamed: it has no traffic-selector, or at least one traffic-selector has the same
+// prefix on both sides.
+func firstUnnamedSelector(peer *ipsec.SiteToSitePeer) (unnamedSelectorMatch, bool) {
+	if peer.VirtualIPPoolName() != "" {
+		return unnamedSelectorMatch{}, false
+	}
+	if len(peer.TrafficSelectors) == 0 {
+		return unnamedSelectorMatch{explicit: false, number: defaultSelectorNumber}, true
+	}
+	for i := range peer.TrafficSelectors {
+		ts := peer.TrafficSelectors[i]
+		if prefix, ok := selectorIsUnnamed(ts); ok {
+			return unnamedSelectorMatch{
+				explicit: true,
+				number:   selectorNumber(ts.Number),
+				prefix:   prefix,
+			}, true
+		}
+	}
+	return unnamedSelectorMatch{}, false
+}
+
+// peerSelectorsUnnamed reports whether selectors represent an unnamed configuration for
+// an unbound policy-based peer (AC-3).
+func peerSelectorsUnnamed(selectors []ipsec.TrafficSelectorPolicy) bool {
+	if len(selectors) == 0 {
+		return true
+	}
+	for i := range selectors {
+		if _, ok := selectorIsUnnamed(selectors[i]); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func freePolicyName(cfg *ipsec.IPsecConfig, used map[string]struct{}, base string) string {
+	isTaken := func(name string) bool {
+		if cfg != nil {
+			if _, ok := cfg.Policies[name]; ok {
+				return true
+			}
+		}
+		if used == nil {
+			return false
+		}
+		_, ok := used[name]
+		return ok
+	}
+	mark := func(name string) string {
+		if used != nil {
+			used[name] = struct{}{}
+		}
+		return name
+	}
+	if !isTaken(base) {
+		return mark(base)
+	}
+	for n := 2; ; n++ {
+		candidate := base + "-" + strconv.Itoa(n)
+		if !isTaken(candidate) {
+			return mark(candidate)
+		}
+	}
+}
+
+func otherPeerRanks(peers []*namedPeer, self *namedPeer) map[int]struct{} {
+	ranks := make(map[int]struct{}, 2*len(peers))
+	for _, other := range peers {
+		if other == self {
+			continue
+		}
+		r := other.rank()
+		ranks[r] = struct{}{}
+		ranks[r+1] = struct{}{}
+	}
+	return ranks
+}
+
+func lanBypassCommands(peerName string, skipICMP bool, prefix, policyName, order string, peerPrioritySteps []string) []string {
+	var cmds []string
+	cmds = append(cmds, peerPrioritySteps...)
+	entry := policySetPrefix + policyName + " "
+	cmds = append(cmds,
+		entry+"action bypass",
+		entry+"local prefix "+prefix,
+		entry+"remote prefix "+prefix,
+		entry+"order "+order,
+	)
+	if !skipICMP {
+		cmds = append(cmds, "set "+peerSubjectPrefix+peerName+" icmp-error-check false")
+	}
+	return cmds
+}
+
+func unnamedTunnelLinuxFix(peerName string, skipICMP bool, selNum string, prefix *net.IPNet, policyName, order string, peerPrioritySteps []string) string {
+	tsCmd := siteToSiteTSPrefix(peerName, selNum)
+	siteToSite := "for a tunnel between two sites: " +
+		tsCmd + "local prefix " + placeholderRouterNets + "; " +
+		tsCmd + "remote prefix <the networks behind " + peerName + ">"
+
+	remotePrefix := ipNetText(prefix)
+	orHeader := "or, to send what your LAN sends to all other addresses in " + remotePrefix + " through the tunnel: "
+	if isWildcardPrefix(prefix) {
+		if prefix != nil && prefix.IP.To4() == nil {
+			remotePrefix = wildcardIPv6Text
+			orHeader = "or, to send all IPv6 traffic of your LAN through the tunnel (the LAN then reaches the Internet " +
+				"only while the tunnel is up. IPv4 of the LAN is not in this tunnel, and follows vpn ipsec unmatched): "
+		} else {
+			remotePrefix = wildcardIPv4Text
+			orHeader = "or, to send all IPv4 traffic of your LAN through the tunnel (the LAN then reaches the Internet " +
+				"only while the tunnel is up. IPv6 of the LAN is not in this tunnel, and follows vpn ipsec unmatched): "
+		}
+	}
+
+	cmds := make([]string, 2, 7+len(peerPrioritySteps))
+	cmds[0] = tsCmd + "local prefix " + placeholderYourLAN
+	cmds[1] = tsCmd + "remote prefix " + remotePrefix
+	cmds = append(cmds, lanBypassCommands(peerName, skipICMP, placeholderYourLAN, policyName, order, peerPrioritySteps)...)
+	cmds = append(cmds, "Commit it with commit confirmed <seconds>")
+	return siteToSite + "; " + orHeader + strings.Join(cmds, "; ")
+}
+
+func unnamedTunnelLinuxMessage(cfg *ipsec.IPsecConfig, peers []*namedPeer, peer *namedPeer, sel unnamedSelectorMatch) string {
+	var msg string
+	switch {
+	case !sel.explicit:
+		msg = "The configuration does not say which networks the tunnel of site-to-site peer " + peer.name +
+			" is for. When the far end accepts every address, Linux cannot tell what your hosts send from what the tunnel brings. " +
+			"While the tunnel is up, this router then drops what the hosts behind it send, and nobody reaches the router itself in the clear, " +
+			"for example over SSH, from the LAN or from the Internet."
+	case isWildcardPrefix(sel.prefix):
+		msg = "traffic-selector " + sel.number + " of site-to-site peer " + peer.name + " has " + ipNetText(sel.prefix) +
+			" on both sides, so it does not say which networks are behind this router and which are behind the tunnel. " +
+			"When the far end accepts both, Linux cannot tell what your hosts send from what the tunnel brings. " +
+			"While the tunnel is up, this router then drops what the hosts behind it send, and nobody reaches the router itself in the clear, " +
+			"for example over SSH, from the LAN or from the Internet."
+	default:
+		prefixText := ipNetText(sel.prefix)
+		msg = "traffic-selector " + sel.number + " of site-to-site peer " + peer.name + " has " + prefixText +
+			" on both sides, so it does not say which networks are behind this router and which are behind the tunnel. " +
+			"When the far end accepts both, Linux cannot tell what your hosts send from what the tunnel brings. " +
+			"While the tunnel is up, this router then drops what hosts in " + prefixText + " send to other addresses in " + prefixText +
+			", also to this router itself, for example over SSH."
+	}
+
+	var ways []string
+	if others := bringingFor(peers, peer); len(others) > 0 {
+		ways = append(ways, "what the tunnel of "+fewNames(others)+" brings for it")
+	}
+	if cfg.Unmatched == dataplane.SPActionBypass {
+		ways = append(ways, "what this router and the hosts behind it send to it, because of `vpn ipsec unmatched bypass`,")
+	}
+	if len(ways) > 0 {
+		msg += " While the tunnel is down, " + strings.Join(ways, " and ") + " leaves in the clear."
+	}
+	return msg
+}
+
+func hasBypassBeforePeer(cfg *ipsec.IPsecConfig, priority uint32, local *net.IPNet, ts ipsec.TrafficSelectorPolicy) bool {
+	peerPriority := priority
+	if peerPriority == 0 {
+		peerPriority = dataplane.PriorityChildSA
+	}
+	outTarget := dataplane.SPParams{
+		Src:        local,
+		Dst:        local,
+		UpperProto: ts.Protocol,
+		SrcPort:    spdPortMatch(ts.LocalPort),
+		DstPort:    spdPortMatch(ts.RemotePort),
+	}
+	inTarget := dataplane.SPParams{
+		Src:        local,
+		Dst:        local,
+		UpperProto: ts.Protocol,
+		SrcPort:    spdPortMatch(ts.RemotePort),
+		DstPort:    spdPortMatch(ts.LocalPort),
+	}
+	hasOut, hasIn := false, false
+	for name := range cfg.Policies {
+		policy := cfg.Policies[name]
+		if policy.Action != dataplane.SPActionBypass {
+			continue
+		}
+		if policy.Order >= peerPriority {
+			continue
+		}
+		params := spdPolicyParams(policy)
+		for i := range params {
+			sp := &params[i]
+			if sp.Dir == dataplane.SADirOut && selectorsMeet(&outTarget, sp) {
+				hasOut = true
+			}
+			if sp.Dir == dataplane.SADirIn && selectorsMeet(&inTarget, sp) {
+				hasIn = true
+			}
+		}
+		if hasOut && hasIn {
+			return true
+		}
+	}
+	return false
+}
+
+func firstUncoveredCoveredLocal(cfg *ipsec.IPsecConfig, peer *ipsec.SiteToSitePeer) (coveredLocalMatch, bool) {
+	for i := range peer.TrafficSelectors {
+		ts := peer.TrafficSelectors[i]
+		num := selectorNumber(ts.Number)
+		for _, family := range spdSelectorFamilies(&ts) {
+			local := peerSelectorSide(ts.LocalPrefix, family)
+			remote := peerSelectorSide(ts.RemotePrefix, family)
+			if !netCovers(remote, local) {
+				continue
+			}
+			if samePrefix(local, remote) {
+				continue
+			}
+			ones, bits := local.Mask.Size()
+			if ones >= bits {
+				continue
+			}
+			if hasBypassBeforePeer(cfg, peer.PolicyPriority, local, ts) {
+				continue
+			}
+			return coveredLocalMatch{number: num, local: local, remote: remote}, true
+		}
+	}
+	return coveredLocalMatch{}, false
+}
+
+func vppUnnamedTunnelWarnings(cfg *ipsec.IPsecConfig) []rpc.VerifyWarning {
+	var warnings []rpc.VerifyWarning
+	for _, name := range slices.Sorted(maps.Keys(cfg.Peers)) {
+		peer := cfg.Peers[name]
+		if !policyBased(&peer) {
+			continue
+		}
+		sel, unnamed := firstUnnamedSelector(&peer)
+		if !unnamed {
+			continue
+		}
+		var msg string
+		if sel.explicit {
+			prefixText := ipNetText(sel.prefix)
+			scope := "clear traffic from the WAN to this router"
+			if !isWildcardPrefix(sel.prefix) {
+				scope = "clear traffic within " + prefixText + " from the WAN to this router"
+			}
+			msg = "traffic-selector " + sel.number + " of site-to-site peer " + name + " has " + prefixText +
+				" on both sides, so it does not say which networks are behind this router and which are behind the tunnel. " +
+				"VPP binds its IPsec policy database to the WAN interface, so when the far end accepts both, " + scope +
+				" matches the inbound PROTECT entry while the tunnel is up and is dropped (hosts behind the LAN are unaffected)."
+		} else {
+			msg = "The configuration does not say which networks the tunnel of site-to-site peer " + name +
+				" is for. VPP binds its IPsec policy database to the WAN interface, so when the far end accepts every address, " +
+				"clear traffic from the WAN to this router matches the inbound PROTECT entry while the tunnel is up and is dropped " +
+				"(hosts behind the LAN are unaffected)."
+		}
+		tsCmd := siteToSiteTSPrefix(name, sel.number)
+		fix := "for a tunnel between two sites: " +
+			tsCmd + "local prefix " + placeholderRouterNets + "; " +
+			tsCmd + "remote prefix <the networks behind " + name + ">; Commit it with commit confirmed <seconds>"
+		warnings = append(warnings, rpc.VerifyWarning{
+			Code:     codeDoctorIPsecTunnelUnnamed,
+			Severity: rpc.VerifyWarningSeverityInfo,
+			Subject:  peerSubjectPrefix + name,
+			Message:  msg,
+			Fix:      fix,
+		})
+	}
+	return warnings
+}
+
+func unnamedTunnelWarningsWithJudge(cfg *ipsec.IPsecConfig, judge *discardJudge) []rpc.VerifyWarning {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.Backend == backendVPP {
+		return vppUnnamedTunnelWarnings(cfg)
+	}
+	if judge == nil {
+		judge = newDiscardJudge(cfg)
+	}
 	var warnings []rpc.VerifyWarning
 	peers := policyBasedPeers(cfg)
+	usedPolicyNames := make(map[string]struct{})
 	for _, peer := range peers {
-		if !peer.unnamed() {
+		peerRanks := otherPeerRanks(peers, peer)
+		if sel, unnamed := firstUnnamedSelector(&peer.peer); unnamed {
+			order, peerPrioritySteps := judge.freeOrderBefore(peer.name, peer.peer.PolicyPriority, peerRanks)
+			policyName := freePolicyName(cfg, usedPolicyNames, defaultLANBypassName)
+			warnings = append(warnings, rpc.VerifyWarning{
+				Code:     codeDoctorIPsecTunnelUnnamed,
+				Severity: rpc.VerifyWarningSeverityInfo,
+				Subject:  peerSubjectPrefix + peer.name,
+				Message:  unnamedTunnelLinuxMessage(cfg, peers, peer, sel),
+				Fix:      unnamedTunnelLinuxFix(peer.name, peer.peer.SkipICMPErrorCheck, sel.number, sel.prefix, policyName, order, peerPrioritySteps),
+			})
 			continue
 		}
-		var ways []string
-		if others := bringingFor(peers, peer); len(others) > 0 {
-			ways = append(ways, "what the tunnel of "+fewNames(others)+" brings for it")
-		}
-		if cfg.Unmatched == dataplane.SPActionBypass {
-			ways = append(ways, "what this router and the hosts behind it send to it, because of `vpn ipsec unmatched bypass`,")
-		}
-		if len(ways) == 0 {
+		covered, found := firstUncoveredCoveredLocal(cfg, &peer.peer)
+		if !found {
 			continue
 		}
-		selector := "set vpn ipsec site-to-site peer " + peer.name + " traffic-selector 1 "
+		bypassPrefix := ipNetText(covered.local)
+		lanCheck := dataplane.SPParams{Src: covered.local, Dst: covered.local}
+		for _, other := range peers {
+			if other == peer {
+				continue
+			}
+			if meetsAny(lanCheck, other.carried) {
+				bypassPrefix = placeholderRouterAlone
+				break
+			}
+			if meetsAny(lanCheck, other.brought) {
+				bypassPrefix = placeholderRouterAlone
+				break
+			}
+		}
+		order, peerPrioritySteps := judge.freeOrderBefore(peer.name, peer.peer.PolicyPriority, peerRanks)
+		policyName := freePolicyName(cfg, usedPolicyNames, defaultLANBypassName)
+		cmds := lanBypassCommands(peer.name, peer.peer.SkipICMPErrorCheck, bypassPrefix, policyName, order, peerPrioritySteps)
+		localText := ipNetText(covered.local)
+		msg := "The remote side of traffic-selector " + covered.number + " of site-to-site peer " + peer.name +
+			" (" + ipNetText(covered.remote) + ") covers its local side (" + localText + "). " +
+			"So this router and the hosts in " + localText + " do not reach each other. " +
+			"While the tunnel is up, what this router sends them goes into the tunnel, and what they send to this router, " +
+			"such as SSH and DNS, is dropped. While it is down, what this router sends them is dropped."
+		fix := "keep " + bypassPrefix + " to " + bypassPrefix + " outside the tunnel: " + strings.Join(cmds, "; ")
 		warnings = append(warnings, rpc.VerifyWarning{
-			Code: codeDoctorIPsecTunnelUnnamed, Severity: rpc.VerifyWarningSeverityInfo,
-			Subject: "vpn ipsec site-to-site peer " + peer.name,
-			Message: "The configuration does not say which networks are behind the tunnel of site-to-site peer " + peer.name +
-				", so Ze cannot drop its traffic while it is down. Then " + strings.Join(ways, " and ") + " leaves in the clear.",
-			Fix: selector + "local prefix <the networks behind this router>; " +
-				selector + "remote prefix <the networks behind " + peer.name + ">",
+			Code:     codeDoctorIPsecTunnelUnnamed,
+			Severity: rpc.VerifyWarningSeverityInfo,
+			Subject:  peerSubjectPrefix + peer.name,
+			Message:  msg,
+			Fix:      fix,
 		})
 	}
 	return warnings

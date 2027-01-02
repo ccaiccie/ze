@@ -179,7 +179,7 @@ func runAt(ctx context.Context, root string, environment interoplab.Environment,
 		if fileExists(filepath.Join(source.Directory, "frr.conf")) {
 			needFRR = true
 		}
-		if fileExists(filepath.Join(source.Directory, natConfigName)) {
+		if fileExists(filepath.Join(source.Directory, natConfigName)) || scenarioCheckers[source.Name].needsLANHost {
 			needNAT = true
 		}
 		if fileExists(filepath.Join(source.Directory, dnsConfigName)) {
@@ -232,6 +232,7 @@ func scenarioPlan(root string, environment interoplab.Environment, source intero
 	frrContainer := tb.Reset().Str("ze-ipsec-frr-").Str(environment.Suffix).String()
 	natContainer := tb.Reset().Str("ze-ipsec-nat-").Str(environment.Suffix).String()
 	dnsContainer := tb.Reset().Str("ze-ipsec-dns-").Str(environment.Suffix).String()
+	lanContainer := tb.Reset().Str("ze-ipsec-lan-").Str(environment.Suffix).String()
 	networkName := tb.Reset().Str("ze-ipsec-").Str(environment.Suffix).String()
 	var extraKernelCaps []string
 	if strings.HasPrefix(source.Name, "mobike-") {
@@ -240,24 +241,28 @@ func scenarioPlan(root string, environment interoplab.Environment, source intero
 	if zeBytes, err := os.ReadFile(filepath.Join(source.Directory, "ze.conf")); err == nil && strings.Contains(string(zeBytes), "xfrm") {
 		extraKernelCaps = append(extraKernelCaps, "xfrm-interface")
 	}
+	containers := []string{zeContainer, swanContainer, frrContainer, natContainer, dnsContainer}
+	if scenarioCheckers[source.Name].needsLANHost {
+		containers = append(containers, lanContainer)
+	}
 	return interoplab.ScenarioPlan{
 		Source: source,
 		Network: interoplab.NetworkSpec{
 			Name:       networkName,
 			Candidates: []interoplab.Subnet{{IPv4: networkPrefix, IPv6: scenarioCheckers[source.Name].networkIPv6}},
 		},
-		Containers:         []string{zeContainer, swanContainer, frrContainer, natContainer, dnsContainer},
+		Containers:         containers,
 		KernelCapabilities: extraKernelCaps,
 		Prepare: func(_ context.Context, prepare interoplab.PrepareContext) (interoplab.PreparedScenario, error) {
 			return prepareScenario(root, source, state, labContainers{ze: zeContainer, swan: swanContainer,
-				frr: frrContainer, nat: natContainer, dns: dnsContainer})
+				frr: frrContainer, nat: natContainer, dns: dnsContainer, lan: lanContainer})
 		},
 	}
 }
 
 // labContainers names one scenario's containers, one per peer the lab can start.
 type labContainers struct {
-	ze, swan, frr, nat, dns string
+	ze, swan, frr, nat, dns, lan string
 }
 
 func prepareScenario(root string, source interoplab.ScenarioSource, state *scenarioState, containers labContainers) (interoplab.PreparedScenario, error) {
@@ -448,6 +453,21 @@ func prepareScenario(root string, source interoplab.ScenarioSource, state *scena
 		AppArmorProfile: interoplab.NetSysctlAppArmorProfileName,
 		Command:         zeCommand,
 	})
+	if scenarioCheckers[source.Name].needsLANHost {
+		peers = append(peers, interoplab.PeerConfig{
+			Name:         lanPeer,
+			Container:    containers.lan,
+			Image:        natImage,
+			Host:         lanHost,
+			Capabilities: []string{capabilityNetAdmin},
+			Command:      []string{"-c", "exec tail -f /dev/null"},
+			Ready: &interoplab.ReadyProbe{
+				Command:  []string{"sh", "-c", "ip link show dev eth0 >/dev/null"},
+				Timeout:  30 * time.Second,
+				Interval: time.Second,
+			},
+		})
+	}
 	return interoplab.PreparedScenario{Peers: peers, Cleanup: cleanup}, nil
 }
 

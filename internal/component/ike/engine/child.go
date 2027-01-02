@@ -510,6 +510,7 @@ func installChildSA(child *ChildSA, prop ipsec.ESPProposal, dp dataplane.Datapla
 	if err == nil {
 		installed = true
 		tunnelInForce(child, dp, log)
+		warnSamePrefixChildSA(child, previous, log)
 		return nil
 	}
 	if !isXFRMUnsupported(err) {
@@ -1156,6 +1157,172 @@ func appendChildOutboundForwardPolicy(policies []dataplane.SPParams, child *Chil
 		return policies
 	}
 	return append(policies, outbound)
+}
+
+func childEffectivePolicyPairs(child *ChildSA) []policyPair {
+	if len(child.Selectors) == 0 {
+		return []policyPair{{local: child.TSLocal, remote: child.TSRemote}}
+	}
+	pairs := make([]policyPair, 0, len(child.Selectors))
+	for _, pair := range child.Selectors {
+		pp, ok := childPolicyPair(child, pair)
+		if !ok {
+			continue
+		}
+		pairs = append(pairs, pp)
+	}
+	return pairs
+}
+
+// omittedEqualPrefixPairs returns the negotiated selector prefixes of child whose outbound
+// forward policy is omitted because it shares the kernel selector of the inbound forward
+// policy (same prefix on both sides on Linux at if_id 0).
+func omittedEqualPrefixPairs(child *ChildSA) []*net.IPNet {
+	if child == nil {
+		return nil
+	}
+	if !child.forwardPolicy {
+		return nil
+	}
+	if child.IfID != 0 {
+		return nil
+	}
+	pairs := childEffectivePolicyPairs(child)
+	var out []*net.IPNet
+	seen := make(map[string]struct{}, len(pairs))
+	for _, pp := range pairs {
+		if !samePolicyEntry(childPairPolicy(child, dataplane.SADirFwd, pp), childOutboundForwardPolicy(child, pp)) {
+			continue
+		}
+		text := ipNetText(pp.local)
+		if _, dup := seen[text]; dup {
+			continue
+		}
+		seen[text] = struct{}{}
+		out = append(out, pp.local)
+	}
+	return out
+}
+
+func effectiveGuardSelectors(g innerSelectorGuard) []ipsec.TrafficSelectorPolicy {
+	if len(g.configuredSelectors) > 0 {
+		return g.configuredSelectors
+	}
+	if len(g.configured) == 0 {
+		return nil
+	}
+	out := make([]ipsec.TrafficSelectorPolicy, 0, len(g.configured))
+	for _, pp := range g.configured {
+		out = append(out, ipsec.TrafficSelectorPolicy{
+			Number:       defaultSelectorNumber,
+			LocalPrefix:  pp.local,
+			RemotePrefix: pp.remote,
+			Protocol:     pp.upperProto,
+		})
+	}
+	return out
+}
+
+func coveringSelectorNumber(selectors []ipsec.TrafficSelectorPolicy, installed *net.IPNet) string {
+	bestNum := defaultSelectorNumber
+	bestSpecificity := -1
+	for i := range selectors {
+		ts := selectors[i]
+		for _, family := range spdSelectorFamilies(&ts) {
+			local := peerSelectorSide(ts.LocalPrefix, family)
+			remote := peerSelectorSide(ts.RemotePrefix, family)
+			if !netCovers(local, installed) {
+				continue
+			}
+			if !netCovers(remote, installed) {
+				continue
+			}
+			lOnes, _ := local.Mask.Size()
+			rOnes, _ := remote.Mask.Size()
+			spec := lOnes + rOnes
+			if spec > bestSpecificity {
+				bestSpecificity = spec
+				bestNum = selectorNumber(ts.Number)
+			}
+		}
+	}
+	return bestNum
+}
+
+func samePrefixTunnelDiagnostic(
+	peerName string,
+	priority uint32,
+	skipICMP bool,
+	selectors []ipsec.TrafficSelectorPolicy,
+	virtualIPBound bool,
+	installedPrefix *net.IPNet,
+	cfg *ipsec.IPsecConfig,
+	judge *discardJudge,
+	doctor bool,
+) (msg, fix string) {
+	pText := ipNetText(installedPrefix)
+	dropText := "Ze drops what hosts in " + pText + " send to other addresses in " + pText + ", to the tunnel and to this router"
+	if isWildcardPrefix(installedPrefix) {
+		dropText = "Ze drops what the hosts behind this router send, and nobody reaches the router itself in the clear, " +
+			"for example over SSH, from the LAN or from the Internet"
+	}
+	if doctor {
+		msg = "The tunnel of site-to-site peer " + peerName + " is up with " + pText +
+			" on both sides, so Linux cannot tell what your LAN sends from what the tunnel brings. " + dropText + "."
+	} else {
+		msg = "ike: the tunnel of site-to-site peer " + peerName + " came up with " + pText +
+			" on both sides, so Linux cannot tell what your LAN sends from what the tunnel brings. " + dropText
+	}
+
+	selNum := coveringSelectorNumber(selectors, installedPrefix)
+	if !virtualIPBound && peerSelectorsUnnamed(selectors) {
+		if judge == nil {
+			if cfg != nil {
+				judge = newDiscardJudge(cfg)
+			} else {
+				judge = &discardJudge{orders: make(map[int]struct{})}
+			}
+		}
+		var peerRanks map[int]struct{}
+		if cfg != nil {
+			peers := policyBasedPeers(cfg)
+			for _, p := range peers {
+				if p.name == peerName {
+					peerRanks = otherPeerRanks(peers, p)
+					break
+				}
+			}
+		}
+		order, peerPrioritySteps := judge.freeOrderBefore(peerName, priority, peerRanks)
+		policyName := freePolicyName(cfg, nil, defaultLANBypassName)
+		fix = unnamedTunnelLinuxFix(peerName, skipICMP, selNum, installedPrefix, policyName, order, peerPrioritySteps)
+		return msg, fix
+	}
+
+	tsCmd := siteToSiteTSPrefix(peerName, selNum)
+	fix = "name narrower networks: " +
+		tsCmd + "local prefix " + placeholderRouterNets + "; " +
+		tsCmd + "remote prefix <the networks behind " + peerName + ">"
+	return msg, fix
+}
+
+func warnSamePrefixChildSA(child, previous *ChildSA, log *slog.Logger) {
+	if log == nil {
+		return
+	}
+	equal := omittedEqualPrefixPairs(child)
+	if len(equal) == 0 {
+		return
+	}
+	if len(omittedEqualPrefixPairs(previous)) > 0 {
+		return
+	}
+	msg, fix := samePrefixTunnelDiagnostic(
+		child.Owner, child.PolicyPriority, child.SkipICMPErrorCheck,
+		effectiveGuardSelectors(child.innerGuard), child.innerGuard.virtualIPBound,
+		equal[0], nil, nil, false,
+	)
+	log.Warn(msg, "peer", child.Owner, "fix", fix, "code", codeDoctorIPsecTunnelSamePrefix)
 }
 
 // childOutboundForwardPolicy builds the outbound forward entry of one pair: the OUT

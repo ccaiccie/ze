@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/ze-software/ze/internal/component/ike/crypto"
@@ -93,9 +94,11 @@ func newChildSA(sa *SA, localAddr, remoteAddr string, spec *childSpec) (*ChildSA
 		// RFC 3948 Section 5.1: installChildSA records this Child SA's tunnel selectors
 		// against every other peer's.
 		innerGuard: innerSelectorGuard{
-			registry:       sa.innerSelectors,
-			configured:     configuredPairs(sa.PeerCfg),
-			configuredHost: configuredHostPair(sa),
+			registry:            sa.innerSelectors,
+			configured:          configuredPairs(sa.PeerCfg),
+			configuredSelectors: slices.Clone(sa.PeerCfg.TrafficSelectors),
+			virtualIPBound:      sa.PeerCfg.VirtualIPPoolName() != "",
+			configuredHost:      configuredHostPair(sa),
 		},
 		// RFC 4301 Section 4.4.1: the operator orders the SPD entries, and these are two
 		// of them.

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/ze-software/ze/internal/component/ike/dataplane"
+	"github.com/ze-software/ze/internal/component/ike/ipsec"
 	"github.com/ze-software/ze/internal/core/opererr"
 	"github.com/ze-software/ze/pkg/plugin/rpc"
 )
@@ -37,6 +38,7 @@ var spdInstallCheckDecl = rpc.DoctorCheckDecl{
 		codeDoctorIPsecSPDExemptionMissing,
 		codeDoctorIPsecSPDInstallRefused,
 		codeDoctorIPsecSPDUndoIncomplete,
+		codeDoctorIPsecTunnelSamePrefix,
 	},
 }
 
@@ -174,14 +176,38 @@ func answerSPDInstall(s *ikeEngineState) []rpc.DoctorCheckDiagnostic {
 			Fix:      spdInstallFixRestart(),
 		})
 	}
-	return append(out, childPolicyFindings(s.peers)...)
+	return append(out, childPolicyFindingsWithConfig(s.peers, s.applied)...)
 }
 
 // childPolicyFindings answers what a failed install or removal of a Child SA left wrong in
 // the SPD: each running tunnel that did not get a policy back after a newer one failed
-// (ChildSA.policyRestoreFailed), by peer name, and then each policy the dataplane did not
-// release (spdLeft), by its text. A policy that a new Child SA took over is no finding.
+// (ChildSA.policyRestoreFailed), by peer name, each running tunnel whose Child SA came up
+// with one prefix on both sides on Linux (codeDoctorIPsecTunnelSamePrefix), and then each
+// policy the dataplane did not release (spdLeft), by its text. A policy that a new Child
+// SA took over is no finding.
 func childPolicyFindings(peers map[string]*PeerSession) []rpc.DoctorCheckDiagnostic {
+	return childPolicyFindingsWithConfig(peers, nil)
+}
+
+func installedChildrenForPeer(ps *PeerSession, name string) []*ChildSA {
+	var children []*ChildSA
+	if child := ps.getChildSA(); child != nil {
+		children = append(children, child)
+	}
+	if pending := ps.getPendingChild(); pending != nil && !slices.Contains(children, pending) {
+		children = append(children, pending)
+	}
+	if ps.innerSelectors != nil {
+		for _, c := range ps.innerSelectors.installedOf(name) {
+			if c != nil && !slices.Contains(children, c) {
+				children = append(children, c)
+			}
+		}
+	}
+	return children
+}
+
+func childPolicyFindingsWithConfig(peers map[string]*PeerSession, cfg *ipsec.IPsecConfig) []rpc.DoctorCheckDiagnostic {
 	peersMu.RLock()
 	running := maps.Clone(peers)
 	peersMu.RUnlock()
@@ -191,16 +217,58 @@ func childPolicyFindings(peers map[string]*PeerSession) []rpc.DoctorCheckDiagnos
 			Code: codeDoctorIPsecSPDUndoIncomplete, Severity: severityError, Message: message, Fix: fix,
 		})
 	}
+	var judge *discardJudge
+	if cfg != nil {
+		judge = newDiscardJudge(cfg)
+	}
 	for _, name := range slices.Sorted(maps.Keys(running)) {
-		child := running[name].getChildSA()
-		if child == nil {
+		ps := running[name]
+		if ps == nil {
 			continue
 		}
-		if atomic.LoadUint32(&child.policyRestoreFailed) == 0 {
-			continue
+		child := ps.getChildSA()
+		if child != nil && atomic.LoadUint32(&child.policyRestoreFailed) != 0 {
+			add("The running tunnel of site-to-site peer "+name+" lost a policy: a newer Child SA replaced it and failed, "+
+				"and the dataplane refused to put it back, so traffic of the tunnel may be dropped.", fixClearPeerSA(name))
 		}
-		add("The running tunnel of site-to-site peer "+name+" lost a policy: a newer Child SA replaced it and failed, "+
-			"and the dataplane refused to put it back, so traffic of the tunnel may be dropped.", fixClearPeerSA(name))
+		for _, installed := range installedChildrenForPeer(ps, name) {
+			equal := omittedEqualPrefixPairs(installed)
+			if len(equal) == 0 {
+				continue
+			}
+			selectors := ps.peerCfg.TrafficSelectors
+			if len(selectors) == 0 {
+				selectors = effectiveGuardSelectors(installed.innerGuard)
+			}
+			priority := ps.peerCfg.PolicyPriority
+			if priority == 0 {
+				priority = installed.PolicyPriority
+			}
+			skipICMP := ps.peerCfg.SkipICMPErrorCheck
+			if !skipICMP {
+				skipICMP = installed.SkipICMPErrorCheck
+			}
+			virtualIPBound := ps.peerCfg.VirtualIPPoolName() != ""
+			if !virtualIPBound {
+				virtualIPBound = installed.innerGuard.virtualIPBound
+			}
+			peerName := installed.Owner
+			if peerName == "" {
+				peerName = name
+			}
+			msg, fix := samePrefixTunnelDiagnostic(
+				peerName, priority, skipICMP,
+				selectors, virtualIPBound,
+				equal[0], cfg, judge, true,
+			)
+			out = append(out, rpc.DoctorCheckDiagnostic{
+				Code:     codeDoctorIPsecTunnelSamePrefix,
+				Severity: severityWarning,
+				Message:  msg,
+				Fix:      fix,
+			})
+			break
+		}
 	}
 	left := spdLeft.childPolicies()
 	slices.SortFunc(left, func(a, b dataplane.SPParams) int {

@@ -162,6 +162,36 @@ func (j *discardJudge) reorder(entry string, tunnels []*judgedTunnel) string {
 	return strings.Join(append(steps, set+"2"), "; ")
 }
 
+// freeOrderBefore returns a free policy order before priority, marking it used in
+// j.orders, and any peer policy-priority step needed when no order before priority is
+// free (for example, when priority is 1). Orders present in otherRanks are skipped as
+// well so the suggested order does not tie with another overlapping peer.
+func (j *discardJudge) freeOrderBefore(name string, priority uint32, otherRanks map[int]struct{}) (order string, steps []string) {
+	rank := int(priority)
+	if rank == 0 {
+		rank = dataplane.PriorityChildSA
+	}
+	isTaken := func(candidate int) bool {
+		if _, taken := j.orders[candidate]; taken {
+			return true
+		}
+		_, taken := otherRanks[candidate]
+		return taken
+	}
+	for candidate := rank - 1; candidate > 0; candidate-- {
+		if !isTaken(candidate) {
+			j.orders[candidate] = struct{}{}
+			return strconv.Itoa(candidate), nil
+		}
+	}
+	candidate := 2
+	for isTaken(candidate) || isTaken(candidate+1) || isTaken(candidate+2) {
+		candidate++
+	}
+	j.orders[candidate] = struct{}{}
+	return strconv.Itoa(candidate), []string{"set vpn ipsec site-to-site peer " + name + " policy-priority " + strconv.Itoa(candidate+1)}
+}
+
 // passage says what a tunnel does with packets that a discard names before it is tried.
 type passage struct{ brings, takes bool }
 

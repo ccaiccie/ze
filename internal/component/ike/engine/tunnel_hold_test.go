@@ -7,8 +7,10 @@
 package engine
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -16,10 +18,12 @@ import (
 	"testing"
 
 	"github.com/ze-software/ze/internal/component/config"
+	"github.com/ze-software/ze/internal/component/ike/crypto"
 	"github.com/ze-software/ze/internal/component/ike/dataplane"
 	"github.com/ze-software/ze/internal/component/ike/ipsec"
 	"github.com/ze-software/ze/internal/component/plugin/registry"
 	"github.com/ze-software/ze/internal/core/opererr"
+	"github.com/ze-software/ze/internal/core/slogutil"
 	"github.com/ze-software/ze/internal/core/sourceaccess"
 	"github.com/ze-software/ze/pkg/plugin/rpc"
 )
@@ -228,8 +232,11 @@ func TestWhatACommitSaysAboutHolds(t *testing.T) {
 		// refused is a part of the refusal, and empty for a commit that goes in.
 		refused string
 		codes   []string
-		// fix is a part of the first warning's fix.
-		fix string
+		// warnAt chooses which warning msg/fix/notMsg/notFix inspect (default 0).
+		warnAt int
+		// msg, fix, notMsg, notFix check substrings of the matching warning.
+		msg, fix       string
+		notMsg, notFix string
 	}{
 		{name: "two spokes"},
 		{name: "a later discard", changes: []change{discard("10.0.0.0/8", "10.0.0.0/8", 4000)}, refused: "set vpn ipsec policy drop order 1999"},
@@ -241,7 +248,7 @@ func TestWhatACommitSaysAboutHolds(t *testing.T) {
 			codes: []string{warnCodeDiscardBehind}, fix: "set vpn ipsec policy drop order 1999"},
 		{name: "a later discard for a pool", changes: []change{pool, discard("10.0.0.0/8", "10.0.0.0/8", 4000)}, refused: "clients brings"},
 		{name: "a later discard for an unnamed tunnel", changes: []change{peers([4]string{"spoke-a", "", "", "2000"}), discard("10.0.0.0/8", "10.0.0.0/8", 4000)},
-			codes: []string{warnCodeDiscardDelivered}, fix: "set vpn ipsec policy drop order 1999"},
+			codes: []string{warnCodeDiscardDelivered, codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy drop order 1999"},
 		{name: "a later discard on VPP", changes: []change{discard("10.0.0.0/8", "10.0.0.0/8", 4000), vpp}},
 		{name: "a head office", changes: []change{headOffice}, codes: []string{warnCodePeerCoversLocal}, fix: "set vpn ipsec site-to-site peer head-office icmp-error-check false"},
 		{name: "a head office and the named bypass", changes: []change{headOffice, toLAN(900)}},
@@ -260,10 +267,96 @@ func TestWhatACommitSaysAboutHolds(t *testing.T) {
 			peers([4]string{"spoke-a", "10.2.0.0/16", "10.1.0.0/16", "2000"}, [4]string{"spoke-b", "10.1.0.0/16", "10.2.0.0/16", "2000"}),
 		}},
 		{name: "an unnamed tunnel beside another", changes: []change{unnamed}, codes: []string{warnCodePeerCoversLocal, codeDoctorIPsecTunnelUnnamed}},
-		{name: "an unnamed tunnel alone", changes: []change{peers([4]string{"spoke-a", "", "", "2000"})}},
-		{name: "an unnamed tunnel alone under unmatched bypass", changes: []change{peers([4]string{"spoke-a", "", "", "2000"}), bypass}, codes: []string{codeDoctorIPsecTunnelUnnamed}},
+		{name: "an unnamed tunnel alone", changes: []change{peers([4]string{"spoke-a", "", "", "2000"})},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "While the tunnel is up", fix: "set vpn ipsec policy lan-stays-here order 1999"},
+		{name: "an unnamed tunnel alone under unmatched bypass", changes: []change{peers([4]string{"spoke-a", "", "", "2000"}), bypass},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "While the tunnel is down"},
 		{name: "a pool under unmatched bypass", changes: []change{pool, bypass}},
-		{name: "an unnamed tunnel on VPP", changes: []change{unnamed, vpp}},
+		{name: "an unnamed tunnel on VPP", changes: []change{unnamed, vpp},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "VPP binds its IPsec policy database to the WAN interface",
+			fix: "remote prefix <the networks behind spoke-a>", notFix: "lan-stays-here"},
+		{name: "VPP covered-local stays silent", changes: []change{peers([4]string{"head-office", "10.0.0.0/24", "0.0.0.0/0", "2000"}), vpp}},
+		{name: "policy-priority 1", changes: []change{peers([4]string{"spoke-a", "", "", "1"})},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec site-to-site peer spoke-a policy-priority 3; set vpn ipsec policy lan-stays-here action bypass"},
+		{name: "occupied order 1999", changes: []change{
+			peers([4]string{"spoke-a", "", "", "2000"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"keep": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirBoth, "192.0.2.0/24", "198.51.100.0/24", 1999)}
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy lan-stays-here order 1998", notFix: "order 1999"},
+		{name: "policy entry at 900 beside peer at 901", changes: []change{
+			peers([4]string{"spoke-a", "", "", "901"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"keep": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirBoth, "192.0.2.0/24", "198.51.100.0/24", 900)}
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy lan-stays-here order 899", notFix: "order 900"},
+		{name: "lan-stays-here name already taken", changes: []change{
+			peers([4]string{"spoke-a", "", "", "2000"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"lan-stays-here": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirBoth, "192.0.2.0/24", "198.51.100.0/24", 500)}
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy lan-stays-here-2 action bypass", notFix: "set vpn ipsec policy lan-stays-here "},
+		{name: "selector number 2 explicit 0.0.0.0/0 twice", changes: []change{
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				p := holdPeer(t, "spoke-a", "127.0.0.9", "0.0.0.0/0", "0.0.0.0/0", 2000)
+				p.TrafficSelectors[0].Number = "2"
+				cfg.Peers = map[string]ipsec.SiteToSitePeer{"spoke-a": p}
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "traffic-selector 2 of site-to-site peer spoke-a has 0.0.0.0/0 on both sides", fix: "traffic-selector 2 remote prefix 0.0.0.0/0"},
+		{name: "explicit 10.0.0.0/8 twice", changes: []change{peers([4]string{"spoke-a", "10.0.0.0/8", "10.0.0.0/8", "2000"})},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "hosts in 10.0.0.0/8 send to other addresses in 10.0.0.0/8", notMsg: "every address", fix: "remote prefix 10.0.0.0/8"},
+		{name: "explicit ::/0 twice", changes: []change{peers([4]string{"spoke-a", "::/0", "::/0", "2000"})},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "has ::/0 on both sides", fix: "remote prefix ::/0", notFix: "ff02::/16"},
+		{name: "AC-8 remote 0.0.0.0/0 covers local 10.0.0.0/24", changes: []change{peers([4]string{"head-office", "10.0.0.0/24", "0.0.0.0/0", "2000"})},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "covers its local side (10.0.0.0/24)", fix: "set vpn ipsec policy lan-stays-here local prefix 10.0.0.0/24; set vpn ipsec policy lan-stays-here remote prefix 10.0.0.0/24; set vpn ipsec policy lan-stays-here order 1999; set vpn ipsec site-to-site peer head-office icmp-error-check false"},
+		{name: "AC-8 remote 10.0.0.0/8 covers local 10.0.0.0/24", changes: []change{peers([4]string{"head-office", "10.0.0.0/24", "10.0.0.0/8", "2000"})},
+			codes: []string{codeDoctorIPsecTunnelUnnamed}, msg: "(10.0.0.0/8) covers its local side (10.0.0.0/24)", fix: "set vpn ipsec policy lan-stays-here local prefix 10.0.0.0/24"},
+		{name: "AC-8 R-5 overlapping second peer hides concrete local prefix", changes: []change{
+			peers([4]string{"head-office", "10.0.0.0/8", "0.0.0.0/0", "2000"}, [4]string{"spoke-b", "10.0.0.0/24", "10.2.0.0/16", "2000"}),
+		}, codes: []string{warnCodePeerCoversLocal, codeDoctorIPsecTunnelUnnamed}, warnAt: 1,
+			fix: "set vpn ipsec policy lan-stays-here local prefix <the networks behind this router alone>; set vpn ipsec policy lan-stays-here remote prefix <the networks behind this router alone>", notFix: "local prefix 10.0.0.0/8"},
+		{name: "AC-8 with bypass covering whole local side", changes: []change{
+			peers([4]string{"head-office", "10.0.0.0/24", "0.0.0.0/0", "2000"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"lan-stays-here": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirBoth, "10.0.0.0/24", "10.0.0.0/24", 1999)}
+			},
+		}},
+		{name: "AC-8 with bypass covering part of local side", changes: []change{
+			peers([4]string{"head-office", "10.0.0.0/24", "0.0.0.0/0", "2000"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"lan-part": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirBoth, "10.0.0.0/25", "10.0.0.0/25", 1999)}
+			},
+		}},
+		{name: "AC-8 with /32 local side stays silent", changes: []change{peers([4]string{"head-office", "10.0.0.1/32", "0.0.0.0/0", "2000"})}},
+		{name: "AC-8 with /128 local side stays silent", changes: []change{peers([4]string{"head-office", "2001:db8::1/128", "::/0", "2000"})}},
+		{name: "AC-8 omits icmp-error-check false when already set", changes: []change{
+			peers([4]string{"head-office", "10.0.0.0/24", "0.0.0.0/0", "2000"}),
+			func(_ *testing.T, cfg *ipsec.IPsecConfig) {
+				p := cfg.Peers["head-office"]
+				p.SkipICMPErrorCheck = true
+				cfg.Peers["head-office"] = p
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy lan-stays-here order 1999", notFix: "icmp-error-check false"},
+		{name: "policy-priority 1 with order 3 occupied", changes: []change{
+			peers([4]string{"spoke-a", "", "", "1"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"keep": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirBoth, "192.0.2.0/24", "198.51.100.0/24", 3)}
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec site-to-site peer spoke-a policy-priority 5; set vpn ipsec policy lan-stays-here action bypass"},
+		{name: "AC-8 direction out only bypass still warns", changes: []change{
+			peers([4]string{"head-office", "10.0.0.0/24", "0.0.0.0/0", "2000"}),
+			func(t *testing.T, cfg *ipsec.IPsecConfig) {
+				cfg.Policies = map[string]ipsec.SPDPolicy{"out-only": holdCommitEntry(t, dataplane.SPActionBypass, ipsec.SPDDirOut, "10.0.0.0/24", "10.0.0.0/24", 1999)}
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy lan-stays-here order 1998"},
+		{name: "AC-3 omits icmp-error-check false when already set", changes: []change{
+			peers([4]string{"spoke-a", "", "", "2000"}),
+			func(_ *testing.T, cfg *ipsec.IPsecConfig) {
+				p := cfg.Peers["spoke-a"]
+				p.SkipICMPErrorCheck = true
+				cfg.Peers["spoke-a"] = p
+			},
+		}, codes: []string{codeDoctorIPsecTunnelUnnamed}, fix: "set vpn ipsec policy lan-stays-here order 1999", notFix: "icmp-error-check false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := holdHub(t)
@@ -296,8 +389,20 @@ func TestWhatACommitSaysAboutHolds(t *testing.T) {
 			if !slices.Equal(codes, tc.codes) {
 				t.Fatalf("the commit warns with %q, want %q: %+v", codes, tc.codes, warnings)
 			}
-			if tc.fix != "" && !strings.Contains(warnings[0].Fix, tc.fix) {
-				t.Errorf("the fix %q does not say %q", warnings[0].Fix, tc.fix)
+			if len(warnings) > 0 {
+				w := warnings[tc.warnAt]
+				if tc.msg != "" && !strings.Contains(w.Message, tc.msg) {
+					t.Errorf("the message %q does not say %q", w.Message, tc.msg)
+				}
+				if tc.notMsg != "" && strings.Contains(w.Message, tc.notMsg) {
+					t.Errorf("the message %q unexpectedly says %q", w.Message, tc.notMsg)
+				}
+				if tc.fix != "" && !strings.Contains(w.Fix, tc.fix) {
+					t.Errorf("the fix %q does not say %q", w.Fix, tc.fix)
+				}
+				if tc.notFix != "" && strings.Contains(w.Fix, tc.notFix) {
+					t.Errorf("the fix %q unexpectedly says %q", w.Fix, tc.notFix)
+				}
 			}
 		})
 	}
@@ -568,4 +673,246 @@ func TestDoctorNamesAnUnnamedTunnel(t *testing.T) {
 	if got := checkIPsecTunnelUnnamed(registry.DoctorCheckContext{}); len(got) != 1 {
 		t.Errorf("the doctor answers %+v with no configuration to read, want one finding that says so", got)
 	}
+
+	const selectorBlock = `            "@traffic-selector": ["1"],
+            "traffic-selector": {
+              "1": {"local": {"prefix": "10.2.0.0/24"}, "remote": {"prefix": "10.1.0.0/24"}}
+            },
+`
+	if !strings.Contains(peerSelectorConfig, selectorBlock) {
+		t.Fatal("the fixture's traffic-selector block is not where the test looks for it")
+	}
+
+	t.Run("unnamed under unmatched discard", func(t *testing.T) {
+		discard := strings.NewReplacer("PROTOCOL", "", selectorBlock, "").Replace(peerSelectorConfig)
+		got := findings(discard)
+		if len(got) != 1 || got[0].Code != codeDoctorIPsecTunnelUnnamed || !strings.Contains(got[0].Message, "While the tunnel is up") {
+			t.Fatalf("got %+v, want one %s up-time warning", got, codeDoctorIPsecTunnelUnnamed)
+		}
+	})
+
+	t.Run("AC-8 covered local", func(t *testing.T) {
+		covered := strings.NewReplacer("PROTOCOL", "", `"remote": {"prefix": "10.1.0.0/24"}`, `"remote": {"prefix": "0.0.0.0/0"}`).Replace(peerSelectorConfig)
+		got := findings(covered)
+		if len(got) != 1 || got[0].Code != codeDoctorIPsecTunnelUnnamed || !strings.Contains(got[0].Message, "covers its local side (10.2.0.0/24)") {
+			t.Fatalf("got %+v, want one %s covered-local warning", got, codeDoctorIPsecTunnelUnnamed)
+		}
+	})
+
+	t.Run("VPP unnamed", func(t *testing.T) {
+		vppUnnamed := strings.NewReplacer("PROTOCOL", "",
+			`"interface": "eth0",`, `"interface": "eth0", "backend": "vpp",`,
+			selectorBlock, "").Replace(peerSelectorConfig)
+		got := findings(vppUnnamed)
+		if len(got) != 1 || got[0].Code != codeDoctorIPsecTunnelUnnamed || !strings.Contains(got[0].Message, "WAN interface") || strings.Contains(got[0].Fix, "lan-stays-here") {
+			t.Fatalf("got %+v, want one VPP WAN-half %s warning without lan-stays-here", got, codeDoctorIPsecTunnelUnnamed)
+		}
+	})
+}
+
+type samePrefixTestDP struct {
+	*spdDP
+	forwardPolicy bool
+}
+
+func (d *samePrefixTestDP) RequiresForwardPolicy() bool { return d.forwardPolicy }
+
+// VALIDATES: AC-4 and AC-5: a policy-based Child SA on Linux installed with the same prefix on
+// both sides logs one Warn line (`doctor-ipsec-tunnel-same-prefix`) and reports one finding in
+// `ze show doctor` while up; rekeying emits no second line; removal clears the finding; an
+// unnamed peer narrowed to two distinct prefixes is silent; VPP and `vti bind` emit nothing.
+// Method: installChildSA, newRekeyedChild, removeChildSA and childPolicyFindings over a
+// recording dataplane with a captured slog handler.
+// PREVENTS: a running tunnel that silently drops LAN traffic and clear access to the router,
+// duplicate rekey warnings, stale doctor findings after removal, or false positives on VPP/VTI.
+func TestTunnelWithOnePrefixOnBothSidesIsReported(t *testing.T) {
+	espGroup := testESPGroup()
+	prop := espGroup.Proposals[0]
+
+	makeChild := func(t *testing.T, peerName string, selectors []ipsec.TrafficSelectorPolicy, ifID uint32, localNet, remoteNet string) (*ChildSA, *PeerSession) {
+		t.Helper()
+		reg := newInnerSelectorRegistry()
+		sa := wideSA(peerName, "198.51.100.9")
+		sa.innerSelectors = reg
+		sa.PeerCfg = ipsec.SiteToSitePeer{
+			Name:             peerName,
+			RemoteAddress:    "198.51.100.9",
+			LocalAddress:     "192.0.2.1",
+			Mode:             dataplane.ModeTunnel,
+			PolicyPriority:   2000,
+			TrafficSelectors: selectors,
+		}
+		l := mustCIDR(t, localNet)
+		r := mustCIDR(t, remoteNet)
+		sa.NegotiatedTSi, sa.NegotiatedTSr = l, r
+		sa.NegotiatedPairs = []tsPair{{
+			I: tsSelector{Net: l, Port: ipsec.AnyPort()},
+			R: tsSelector{Net: r, Port: ipsec.AnyPort()},
+		}}
+		child, err := newChildSA(sa, "192.0.2.1", "198.51.100.9", &childSpec{
+			inSPI:               0x1111,
+			outSPI:              0x2222,
+			keys:                &crypto.ChildSAKeys{EncryptKeyI: make([]byte, 16), EncryptKeyR: make([]byte, 16)},
+			espGroup:            espGroup,
+			ifID:                ifID,
+			tsLocal:             l,
+			tsRemote:            r,
+			selectors:           sa.NegotiatedPairs,
+			selectorsLocalIsTSi: true,
+			mode:                modeTunnel,
+			localIsInitiator:    true,
+		})
+		if err != nil {
+			t.Fatalf("newChildSA: %v", err)
+		}
+		ps := &PeerSession{
+			peerName:       peerName,
+			peerCfg:        sa.PeerCfg,
+			innerSelectors: reg,
+		}
+		ps.setChildSA(child)
+		return child, ps
+	}
+
+	t.Run("0.0.0.0/0 twice from unnamed peer", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		dp := &samePrefixTestDP{spdDP: newSPDDP(), forwardPolicy: true}
+		child, ps := makeChild(t, "head-office", nil, 0, "0.0.0.0/0", "0.0.0.0/0")
+		if err := installChildSA(child, prop, dp, log); err != nil {
+			t.Fatalf("installChildSA: %v", err)
+		}
+		t.Cleanup(func() { removeChildSA(child, dp, slogutil.DiscardLogger()) })
+
+		logged := buf.String()
+		if got := strings.Count(logged, "code="+codeDoctorIPsecTunnelSamePrefix); got != 1 {
+			t.Fatalf("expected 1 %s warn log, got %d:\n%s", codeDoctorIPsecTunnelSamePrefix, got, logged)
+		}
+		for _, want := range []string{"0.0.0.0/0 on both sides", "peer=head-office", "lan-stays-here", "Commit it with commit confirmed"} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("warn log missing %q:\n%s", want, logged)
+			}
+		}
+
+		findings := childPolicyFindings(map[string]*PeerSession{"head-office": ps})
+		if len(findings) != 1 || findings[0].Code != codeDoctorIPsecTunnelSamePrefix || findings[0].Severity != severityWarning {
+			t.Fatalf("findings = %+v, want 1 %s warning", findings, codeDoctorIPsecTunnelSamePrefix)
+		}
+		if !strings.Contains(findings[0].Message, "is up with 0.0.0.0/0 on both sides") {
+			t.Errorf("finding message = %q", findings[0].Message)
+		}
+		if !strings.Contains(findings[0].Fix, "lan-stays-here") {
+			t.Errorf("finding fix = %q, want F-1 + site-to-site fix", findings[0].Fix)
+		}
+	})
+
+	t.Run("10.0.0.0/8 twice narrowed from named selector, rekey, and removal", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		dp := &samePrefixTestDP{spdDP: newSPDDP(), forwardPolicy: true}
+		selectors := []ipsec.TrafficSelectorPolicy{{
+			Number:       "2",
+			LocalPrefix:  mustCIDR(t, "10.0.0.0/8"),
+			LocalPort:    ipsec.AnyPort(),
+			RemotePrefix: mustCIDR(t, "0.0.0.0/0"),
+			RemotePort:   ipsec.AnyPort(),
+		}}
+		child, ps := makeChild(t, "head-office", selectors, 0, "10.0.0.0/8", "10.0.0.0/8")
+		if err := installChildSA(child, prop, dp, log); err != nil {
+			t.Fatalf("installChildSA: %v", err)
+		}
+
+		logged := buf.String()
+		if got := strings.Count(logged, "code="+codeDoctorIPsecTunnelSamePrefix); got != 1 {
+			t.Fatalf("expected 1 %s warn log, got %d:\n%s", codeDoctorIPsecTunnelSamePrefix, got, logged)
+		}
+		for _, want := range []string{"10.0.0.0/8 on both sides", "name narrower networks:", "traffic-selector 2"} {
+			if !strings.Contains(logged, want) {
+				t.Errorf("warn log missing %q:\n%s", want, logged)
+			}
+		}
+		if strings.Contains(logged, "lan-stays-here") {
+			t.Errorf("narrowed named selector log must not suggest lan-stays-here:\n%s", logged)
+		}
+
+		findings := childPolicyFindings(map[string]*PeerSession{"head-office": ps})
+		if len(findings) != 1 || findings[0].Code != codeDoctorIPsecTunnelSamePrefix {
+			t.Fatalf("findings = %+v, want 1 %s warning", findings, codeDoctorIPsecTunnelSamePrefix)
+		}
+		if !strings.Contains(findings[0].Fix, "name narrower networks:") || !strings.Contains(findings[0].Fix, "traffic-selector 2") {
+			t.Errorf("finding fix = %q, want narrower networks for selector 2", findings[0].Fix)
+		}
+		if strings.Contains(findings[0].Fix, "lan-stays-here") {
+			t.Errorf("narrowed named selector finding must not suggest lan-stays-here: %q", findings[0].Fix)
+		}
+
+		// Rekey: no second warn log, doctor finding stays.
+		rekeyKeys := &crypto.ChildSAKeys{EncryptKeyI: make([]byte, 16), EncryptKeyR: make([]byte, 16)}
+		replacement := newRekeyedChild(child, 0x3333, 0x4444, rekeyKeys, true, nil, child.Mode)
+		if err := installChildSA(replacement, prop, dp, log); err != nil {
+			t.Fatalf("rekey installChildSA: %v", err)
+		}
+		ps.setChildSA(replacement)
+		removeChildSAExcept(child, replacement, dp, slogutil.DiscardLogger())
+		if got := strings.Count(buf.String(), "code="+codeDoctorIPsecTunnelSamePrefix); got != 1 {
+			t.Fatalf("rekey emitted another warn log (count=%d):\n%s", got, buf.String())
+		}
+		if findings = childPolicyFindings(map[string]*PeerSession{"head-office": ps}); len(findings) != 1 {
+			t.Fatalf("after rekey findings = %+v, want 1", findings)
+		}
+
+		// Removal: doctor finding clears.
+		removeChildSA(replacement, dp, slogutil.DiscardLogger())
+		ps.setChildSA(nil)
+		if findings = childPolicyFindings(map[string]*PeerSession{"head-office": ps}); len(findings) != 0 {
+			t.Fatalf("after removal findings = %+v, want 0", findings)
+		}
+	})
+
+	t.Run("unnamed peer narrowed to two distinct prefixes is silent", func(t *testing.T) {
+		var buf bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		dp := &samePrefixTestDP{spdDP: newSPDDP(), forwardPolicy: true}
+		child, ps := makeChild(t, "branch", nil, 0, "10.1.0.0/24", "10.2.0.0/24")
+		if err := installChildSA(child, prop, dp, log); err != nil {
+			t.Fatalf("installChildSA: %v", err)
+		}
+		t.Cleanup(func() { removeChildSA(child, dp, slogutil.DiscardLogger()) })
+
+		if strings.Contains(buf.String(), codeDoctorIPsecTunnelSamePrefix) {
+			t.Fatalf("distinct prefixes unexpectedly logged %s:\n%s", codeDoctorIPsecTunnelSamePrefix, buf.String())
+		}
+		if findings := childPolicyFindings(map[string]*PeerSession{"branch": ps}); len(findings) != 0 {
+			t.Fatalf("distinct prefixes unexpectedly produced findings: %+v", findings)
+		}
+	})
+
+	t.Run("VPP and vti bind are silent", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			forwardPolicy bool
+			ifID          uint32
+		}{
+			{"VPP", false, 0},
+			{"vti bind", true, 7},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+				dp := &samePrefixTestDP{spdDP: newSPDDP(), forwardPolicy: tc.forwardPolicy}
+				child, ps := makeChild(t, "peer", nil, tc.ifID, "0.0.0.0/0", "0.0.0.0/0")
+				if err := installChildSA(child, prop, dp, log); err != nil {
+					t.Fatalf("installChildSA: %v", err)
+				}
+				t.Cleanup(func() { removeChildSA(child, dp, slogutil.DiscardLogger()) })
+
+				if strings.Contains(buf.String(), codeDoctorIPsecTunnelSamePrefix) {
+					t.Fatalf("%s unexpectedly logged %s:\n%s", tc.name, codeDoctorIPsecTunnelSamePrefix, buf.String())
+				}
+				if findings := childPolicyFindings(map[string]*PeerSession{"peer": ps}); len(findings) != 0 {
+					t.Fatalf("%s unexpectedly produced findings: %+v", tc.name, findings)
+				}
+			})
+		}
+	})
 }

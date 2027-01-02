@@ -82,11 +82,12 @@ func (p *everyPacket) follows(final dataplane.SPAction, counter string) everyRow
 	return p.drops(counter)
 }
 
-// everyCase is one configuration with one tunnel that is up, and its packets. The peer has no
-// traffic-selector when local is empty.
+// everyCase is one configuration with one tunnel (up unless down is true), and its packets.
+// The peer has no traffic-selector when local is empty.
 type everyCase struct {
 	name                          string
-	ipv6, routed                  bool
+	ipv6, routed, down            bool
+	skipICMPErrorCheck            bool
 	local, remote                 string
 	answeredLocal, answeredRemote string
 	policies                      map[string]ipsec.SPDPolicy
@@ -102,6 +103,7 @@ func (c *everyCase) run(t *testing.T, final dataplane.SPAction) {
 	lab.control(t, rows)
 
 	peer := holdPeer(t, "head-office", espPolPeerOuter, c.local, c.remote, everyPeerRank)
+	peer.SkipICMPErrorCheck = c.skipICMPErrorCheck
 	if c.routed {
 		lab.routeBased(t)
 		peer.VTIBind = icmpForwardXFRMLink
@@ -113,8 +115,15 @@ func (c *everyCase) run(t *testing.T, final dataplane.SPAction) {
 	if err := verifySPDOrder(cfg); err != nil {
 		t.Errorf("a commit refuses this configuration: %v", err)
 	}
+	if peer.SkipICMPErrorCheck {
+		if err := verifyICMPOverlap(cfg); err != nil {
+			t.Errorf("a commit refuses this configuration: %v", err)
+		}
+	}
 	lab.configure(t, cfg)
-	lab.bringUp(t, &peer, c.answeredLocal, c.answeredRemote)
+	if !c.down {
+		lab.bringUp(t, &peer, c.answeredLocal, c.answeredRemote)
+	}
 	lab.measure(t, c.name+", unmatched "+unmatchedActionName(final), rows)
 }
 
@@ -138,7 +147,14 @@ func everyBypass(t *testing.T, name string, order uint32, direction ipsec.SPDDir
 	}
 }
 
-// everyLANStaysHere is the `bypass` between two addresses of the LAN.
+// everyLANStaysHereFor is the `bypass` between two addresses of lanPrefix.
+func everyLANStaysHereFor(t *testing.T, lanPrefix string) map[string]ipsec.SPDPolicy {
+	t.Helper()
+	const name = "lan-stays-here"
+	return map[string]ipsec.SPDPolicy{name: everyBypass(t, name, everyLANRank, ipsec.SPDDirBoth, lanPrefix, lanPrefix)}
+}
+
+// everyLANStaysHere is the `bypass` between two addresses of the IPv4 LAN.
 func everyLANStaysHere(t *testing.T) map[string]ipsec.SPDPolicy {
 	t.Helper()
 	const name = "lan-stays-here"
@@ -274,17 +290,20 @@ func TestTunnelForEveryAddressThatTheFarEndNarrows(t *testing.T) {
 
 // TestAllTrafficOfALANThroughATunnel proves that the two configurations which an operator uses to
 // send all traffic of a LAN through one tunnel carry it in both directions:
-// plan/release/fixes/spec-ipsec-tunnel-for-every-address-drops-the-lan.md, AC-1 and AC-2.
+// plan/release/fixes/spec-ipsec-tunnel-for-every-address-drops-the-lan.md, AC-1, AC-2, A-6, and A-7.
 //
 // VALIDATES: the packets that an operator needs, the rows that "have to work". The policy-based
-// tunnel names the LAN and has 0.0.0.0/0 on the far side. The route-based one has 0.0.0.0/0
-// twice, and the default route goes into its XFRM interface.
-// PREVENTS: a guide that shows a configuration which drops traffic.
+// tunnel names the LAN and has 0.0.0.0/0 (or ::/0 for IPv6, or 10.0.0.0/8 for row 14) on the far
+// side. The route-based one has 0.0.0.0/0 twice, and the default route goes into its XFRM
+// interface. Row 14 is tested both while the tunnel is up and while it is down.
+// PREVENTS: a guide that shows a configuration which drops traffic, including LAN-to-Ze
+// traffic when the remote prefix covers the LAN.
 //
 // Method: the lab of TestTunnelForEveryAddressCutsTheLANOff. Each configuration runs without and
-// with the `bypass` that the spec names for the LAN. The rows "read in the code" are packets whose
-// fate the guide has to tell: what the LAN loses without that `bypass`, and what the WAN reaches
-// in the clear.
+// with the `bypass` that the spec names for the LAN (with icmp-error-check false where
+// verifyICMPOverlap requires it). The rows "read in the code" are packets whose fate the guide has
+// packets whose fate the guide has to tell: what the LAN loses without that `bypass`, and what
+// the WAN reaches in the clear.
 //
 // Read in the code, a route-based tunnel under `unmatched discard` drops what it brings for a LAN
 // host. The OUT lookup of that packet is at if_id 0, where a Child SA with an if_id has no delivery
@@ -295,14 +314,42 @@ func TestTunnelForEveryAddressThatTheFarEndNarrows(t *testing.T) {
 //ze:guest-root
 func TestAllTrafficOfALANThroughATunnel(t *testing.T) {
 	const mismatch = transitDeliveryStatTmplMismatch
-	policyBasedRows := func(final dataplane.SPAction, lan ...everyRow) []everyRow {
+	policyBasedRows := func(final dataplane.SPAction, toInternet everyRow, lan ...everyRow) []everyRow {
 		return append([]everyRow{
 			everyHostToFar.works(everyTunnel),
-			everyHostToInternet.works(everyTunnel),
+			toInternet,
 			everyFarToHost.works(everyLAN),
 			everyZeToFar.works(everyTunnel),
 			everyFarToZe.works(everyZe),
 			everyForgedToHost.drops(mismatch),
+			everyWANToZe.follows(final, inStepStatPolBlock),
+			everyZeToWAN.follows(final, holdStatOutBlock),
+		}, lan...)
+	}
+	policyBasedIPv6Rows := func(final dataplane.SPAction, zeAsks everyRow) []everyRow {
+		return []everyRow{
+			everyHostToFar6.works(everyTunnel),
+			everyFarToHost6.works(everyLAN),
+			everyZeToHost6.works(everyLAN),
+			everyHostToZe6.works(everyZe),
+			everyZeToFar6.works(everyTunnel),
+			everyFarToZe6.works(everyZe),
+			everyForgedToHost6.drops(mismatch),
+			everyWANToZe6.follows(final, inStepStatPolBlock),
+			everyHostAsks6.works(everyLAN),
+			zeAsks,
+		}
+	}
+	row14DownRows := func(final dataplane.SPAction, lan ...everyRow) []everyRow {
+		hostToFar := everyHostToFar.drops(holdStatOutBlock)
+		if final == dataplane.SPActionDiscard {
+			hostToFar = everyHostToFar.drops(sadSelStatNoPols)
+		}
+		return append([]everyRow{
+			hostToFar,
+			everyHostToInternet.follows(final, sadSelStatNoPols),
+			everyZeToFar.drops(holdStatOutBlock),
+			everyForgedToHost.follows(final, sadSelStatNoPols),
 			everyWANToZe.follows(final, inStepStatPolBlock),
 			everyZeToWAN.follows(final, holdStatOutBlock),
 		}, lan...)
@@ -327,14 +374,54 @@ func TestAllTrafficOfALANThroughATunnel(t *testing.T) {
 			name: "policy-based, from the LAN to every address", local: everyLANPrefix, remote: forwardAnyNet,
 			answeredLocal: everyLANPrefix, answeredRemote: forwardAnyNet,
 			rows: func(final dataplane.SPAction) []everyRow {
-				return policyBasedRows(final, everyZeToHost.reads(everyTunnel), everyHostToZe.drops(mismatch))
+				return policyBasedRows(final, everyHostToInternet.works(everyTunnel), everyZeToHost.reads(everyTunnel), everyHostToZe.drops(mismatch))
 			},
 		},
 		{
 			name: "policy-based, with the bypass for the LAN", local: everyLANPrefix, remote: forwardAnyNet,
 			answeredLocal: everyLANPrefix, answeredRemote: forwardAnyNet, policies: everyLANStaysHere(t),
 			rows: func(final dataplane.SPAction) []everyRow {
-				return policyBasedRows(final, everyZeToHost.works(everyLAN), everyHostToZe.works(everyZe))
+				return policyBasedRows(final, everyHostToInternet.works(everyTunnel), everyZeToHost.works(everyLAN), everyHostToZe.works(everyZe))
+			},
+		},
+		{
+			name: "IPv6, policy-based, with the bypass for the LAN", ipv6: true, skipICMPErrorCheck: true,
+			local: fragmentIPv6HostPrefix, remote: everyAnyNet6,
+			answeredLocal: fragmentIPv6HostPrefix, answeredRemote: everyAnyNet6,
+			policies: everyLANStaysHereFor(t, fragmentIPv6HostPrefix),
+			rows: func(final dataplane.SPAction) []everyRow {
+				return policyBasedIPv6Rows(final, everyZeAsks6.follows(final, holdStatOutBlock))
+			},
+		},
+		{
+			name: "policy-based, from the LAN to 10.0.0.0/8", local: everyLANPrefix, remote: forwardHubSide,
+			answeredLocal: everyLANPrefix, answeredRemote: forwardHubSide,
+			rows: func(final dataplane.SPAction) []everyRow {
+				return policyBasedRows(final, everyHostToInternet.follows(final, sadSelStatNoPols),
+					everyZeToHost.reads(everyTunnel), everyHostToZe.drops(mismatch))
+			},
+		},
+		{
+			name: "policy-based, from the LAN to 10.0.0.0/8, with the bypass for the LAN", skipICMPErrorCheck: true,
+			local: everyLANPrefix, remote: forwardHubSide,
+			answeredLocal: everyLANPrefix, answeredRemote: forwardHubSide, policies: everyLANStaysHere(t),
+			rows: func(final dataplane.SPAction) []everyRow {
+				return policyBasedRows(final, everyHostToInternet.follows(final, sadSelStatNoPols),
+					everyZeToHost.works(everyLAN), everyHostToZe.works(everyZe))
+			},
+		},
+		{
+			name: "policy-based, from the LAN to 10.0.0.0/8, tunnel down", down: true,
+			local: everyLANPrefix, remote: forwardHubSide,
+			rows: func(final dataplane.SPAction) []everyRow {
+				return row14DownRows(final, everyZeToHost.drops(holdStatOutBlock), everyHostToZe.follows(final, inStepStatPolBlock))
+			},
+		},
+		{
+			name: "policy-based, from the LAN to 10.0.0.0/8, tunnel down, with the bypass for the LAN", down: true, skipICMPErrorCheck: true,
+			local: everyLANPrefix, remote: forwardHubSide, policies: everyLANStaysHere(t),
+			rows: func(final dataplane.SPAction) []everyRow {
+				return row14DownRows(final, everyZeToHost.works(everyLAN), everyHostToZe.works(everyZe))
 			},
 		},
 		{
