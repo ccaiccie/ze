@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -20,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -357,6 +359,209 @@ func TestVPPDriftFullTableDeployment(t *testing.T) {
 	assert.Zero(t, out.Drifted)
 	assert.Empty(t, out.Findings)
 	assert.Less(t, took, drift.CheckTimeout)
+}
+
+const vppDriftFullIPv6Table = 250_000
+
+// TestVPPDriftFullTableIPv6Deployment checks a full IPv6 table on live VPP
+// v26.06 in ze-vpp-deployment:latest. It installs 250,000 /48 IPv6 routes
+// through the writer fib-vpp opens, then runs one chunked ip_route_v2_get drift
+// check and logs its duration.
+//
+// VALIDATES: a full-table IPv6 drift check completes cleanly inside
+// drift.CheckTimeout using ip_route_v2_get, counts every route, and reports no
+// false drift.
+// PREVENTS: IPv6 prefix encoding/mask mismatches or timeouts under full-table
+// IPv6 scale on VPP.
+func TestVPPDriftFullTableIPv6Deployment(t *testing.T) {
+	conn, vppctl := startVPPDriftContainer(t, "3G", "512M")
+	lab := openVPPDriftLab(t, conn, vppctl)
+	lab.f.routes.ch = lab.sent.Channel
+
+	loading := time.Now()
+	changes := make([]incomingChange, 0, vppDriftFullBatch)
+	for i := range uint32(vppDriftFullIPv6Table) {
+		var addr [16]byte
+		addr[0] = 0x20
+		addr[1] = 0x01
+		binary.BigEndian.PutUint32(addr[2:6], 0x1000_0000+i)
+		changes = append(changes, incomingChange{
+			TableID: testMainTable, Action: routeaction.Add, Interface: vppDriftCorePG,
+			Prefix:  netip.PrefixFrom(netip.AddrFrom16(addr), 48),
+			NextHop: netip.MustParseAddr(vppDriftPeer6),
+		})
+		if len(changes) < vppDriftFullBatch {
+			continue
+		}
+		lab.f.processEvent(makeBatch(changes...))
+		require.Empty(t, lab.f.routeFailures, "VPP did not take an IPv6 route")
+		changes = changes[:0]
+	}
+	require.Empty(t, changes, "the last IPv6 batch was not sent")
+	t.Logf("installed %d IPv6 routes in %s", vppDriftFullIPv6Table, time.Since(loading))
+
+	began := time.Now()
+	out := answerDriftCheck(lab.f, nil)
+	took := time.Since(began)
+	t.Logf("checked %d IPv6 routes in %s (limit %s)", out.Checked, took, drift.CheckTimeout)
+
+	require.Empty(t, out.Error)
+	assert.Equal(t, string(drift.StatusClean), out.Status)
+	assert.Equal(t, vppDriftFullIPv6Table, out.Checked)
+	assert.Zero(t, out.Drifted)
+	assert.Empty(t, out.Findings)
+	assert.Less(t, took, drift.CheckTimeout)
+	require.NoError(t, lab.ch.CheckCompatiblity(
+		&zeip.IPRouteV2Get{}, &zeip.IPRouteV2GetReply{}, &zeip.IPRouteV2Details{},
+	))
+}
+
+type holdAfterFirstChunkStream struct {
+	api.Stream
+	onSecondSend func()
+	sends        int
+}
+
+func (s *holdAfterFirstChunkStream) SendMsg(msg api.Message) error {
+	s.sends++
+	if s.sends == 2 {
+		s.onSecondSend()
+	}
+	return s.Stream.SendMsg(msg)
+}
+
+func startHeldLiveDriftCheck(
+	t *testing.T,
+	p *tableProbe,
+	f *fibVPP,
+	origOpen func(context.Context) (api.Stream, error),
+) (answer <-chan driftAnswer, release func()) {
+	t.Helper()
+	entered := make(chan struct{})
+	gate := make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+
+	hookOnce := sync.Once{}
+	f.routes.openStream = func(ctx context.Context) (api.Stream, error) {
+		stream, err := origOpen(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &holdAfterFirstChunkStream{
+			Stream: stream,
+			onSecondSend: func() {
+				hookOnce.Do(func() {
+					close(entered)
+					<-gate
+				})
+			},
+		}, nil
+	}
+
+	answers := make(chan driftAnswer, 1)
+	go func() {
+		var got driftAnswer
+		raw, err := p.mux.CallRPC(p.ctx, "ze-plugin-callback:drift-check", rpc.DriftCheckInput{Subsystem: driftSubsystem})
+		if err != nil {
+			got.err = err
+		} else {
+			got.err = json.Unmarshal(raw, &got.out)
+		}
+		answers <- got
+	}()
+
+	select {
+	case <-entered:
+	case got := <-answers:
+		t.Fatalf("live drift check finished before second chunk: %+v", got)
+	case <-p.ctx.Done():
+		t.Fatalf("timed out waiting for live drift check second chunk: %v", p.ctx.Err())
+	}
+	return answers, release
+}
+
+// TestVPPDriftBesideLiveCommitDeployment exercises a live configuration commit,
+// rollback, and network-instance section retire running concurrently against a
+// 150,000-route chunked ip_route_v2_get drift check on a live VPP container.
+//
+// VALIDATES: config commits, rollbacks, and section retires proceed without
+// blocking while a live VPP drift check is mid-walk between chunks; commits do
+// not create false drift, and retiring a checked instance mid-walk returns
+// unavailable instead of false findings.
+func TestVPPDriftBesideLiveCommitDeployment(t *testing.T) {
+	conn, vppctl := startVPPDriftContainer(t, "2G", "256M")
+	lab := openVPPDriftLab(t, conn, vppctl)
+	lab.f.routes.ch = lab.sent.Channel
+	origOpen := lab.f.routes.openStream
+	require.NotNil(t, origOpen, "expected openStream on live VPP connector")
+
+	loading := time.Now()
+	changes := make([]incomingChange, 0, vppDriftFullBatch)
+	for i := range uint32(vppDriftForwardingRoutes) {
+		var octets [4]byte
+		binary.BigEndian.PutUint32(octets[:], vppDriftFullFirst+i<<(32-vppDriftFullPrefix))
+		changes = append(changes, incomingChange{
+			TableID: testMainTable, Action: routeaction.Add, Interface: vppDriftCorePG,
+			Prefix:  netip.PrefixFrom(netip.AddrFrom4(octets), vppDriftFullPrefix),
+			NextHop: netip.MustParseAddr(vppDriftPeer),
+		})
+		if len(changes) < vppDriftFullBatch {
+			continue
+		}
+		lab.f.processEvent(makeBatch(changes...))
+		require.Empty(t, lab.f.routeFailures, "VPP did not take a route")
+		changes = changes[:0]
+	}
+	require.Empty(t, changes)
+	lab.f.processEvent(makeBatch(incomingChange{
+		TableID: testInstanceOne, Action: routeaction.Add, Interface: vppDriftInstancePG,
+		Prefix:  netip.MustParsePrefix("10.99.0.0/24"),
+		NextHop: netip.MustParseAddr(vppDriftInstancePeer),
+	}))
+	require.Empty(t, lab.f.routeFailures)
+	t.Logf("installed %d main + 1 instance route in %s", vppDriftForwardingRoutes, time.Since(loading))
+
+	p := startTableProbeWith(t, func(uint32) (*fibVPP, error) { return lab.f, nil })
+	p.requireTable("start", 0)
+
+	zero := fibTree(map[string]any{"table-id": "0"})
+	seven := fibTree(map[string]any{"table-id": "7"})
+
+	t.Run("commit and rollback beside live VPP check", func(t *testing.T) {
+		answer, release := startHeldLiveDriftCheck(t, p, lab.f, origOpen)
+		p.commit(zero, seven)
+		p.call("ze-plugin-callback:config-rollback", map[string]string{"transaction-id": "tx-live-1"})
+		p.commit(zero, seven)
+		require.Len(t, p.tableFindings(), 1, "committed table should be pending reconnect")
+		release()
+
+		got := <-answer
+		require.NoError(t, got.err)
+		require.Empty(t, got.out.Error)
+		assert.Equal(t, string(drift.StatusClean), got.out.Status)
+		assert.Equal(t, vppDriftForwardingRoutes+1, got.out.Checked)
+		assert.Empty(t, got.out.Findings)
+	})
+
+	t.Run("retire instance beside live VPP check", func(t *testing.T) {
+		answer, release := startHeldLiveDriftCheck(t, p, lab.f, origOpen)
+		p.call("ze-plugin-callback:config-operation-apply", rpc.ConfigOperationApplyInput{
+			TransactionID: "retire-beside-live-check",
+			Operation: rpc.ConfigOperation{
+				Type: rpc.OperationSectionRetire,
+				Params: rpc.ConfigOperationParams{Config: json.RawMessage(
+					fmt.Sprintf(`[{"root":"fib/vpp","table":%d,"network-instance":"red"}]`, testInstanceOne))},
+			},
+		})
+		release()
+
+		got := <-answer
+		require.NoError(t, got.err)
+		assert.Equal(t, string(drift.StatusUnavailable), got.out.Status)
+		assert.Contains(t, got.out.Error, "changed during")
+		assert.Empty(t, got.out.Findings)
+	})
 }
 
 const (
