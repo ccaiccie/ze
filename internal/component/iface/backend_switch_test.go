@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ze-software/ze/internal/component/config"
 	tx "github.com/ze-software/ze/internal/component/config/transaction"
 )
 
@@ -140,4 +141,69 @@ func TestARevertAfterTheBackendWentAndCameBack(t *testing.T) {
 			assert.Equal(t, before, r.k.state(), "%v", r.k.log)
 		})
 	}
+}
+
+// VALIDATES: config.VerifyPluginConfigMapTransition refuses a reload that switches
+// the interface backend while keeping or introducing a named network instance,
+// while permitting same-backend, instance-less, rollback (previous == nil), and
+// interface-less-previous transitions.
+// PREVENTS: reload accepting `vpp -> kernel` alongside a named network instance and
+// creating VRF devices on the old backend before Stage 2 runs.
+func TestVerifyPluginConfigMapTransitionBackendSwitch(t *testing.T) {
+	vppOnly := map[string]any{
+		"interface": map[string]any{"backend": vppBackendName},
+	}
+	kernelWithRed := map[string]any{
+		"interface": map[string]any{
+			"backend":  "kernel",
+			"ethernet": map[string]any{"eth0": map[string]any{}},
+		},
+		"network": map[string]any{
+			"instance": map[string]any{
+				"red": map[string]any{
+					"table":     "1001",
+					"interface": []any{"eth0"},
+				},
+			},
+		},
+	}
+	kernelOnly := map[string]any{
+		"interface": map[string]any{"backend": "kernel"},
+	}
+	vppWithRed := map[string]any{
+		"interface": map[string]any{
+			"backend":  vppBackendName,
+			"ethernet": map[string]any{"eth0": map[string]any{}},
+		},
+		"network": map[string]any{
+			"instance": map[string]any{
+				"red": map[string]any{
+					"table":     "1001",
+					"interface": []any{"eth0"},
+				},
+			},
+		},
+	}
+
+	errs := config.VerifyPluginConfigMapTransition(vppOnly, kernelWithRed)
+	require.NotEmpty(t, errs)
+	joined := ""
+	for _, err := range errs {
+		joined += err.Error() + "\n"
+	}
+	assert.Contains(t, joined, "this commit also changes the interface backend to kernel")
+	assert.Contains(t, joined, "set interface backend kernel")
+
+	errs = config.RunCandidateVerifiers(kernelOnly, vppWithRed)
+	require.NotEmpty(t, errs)
+	joined = ""
+	for _, err := range errs {
+		joined += err.Error() + "\n"
+	}
+	assert.Contains(t, joined, "this commit also changes the interface backend to vpp")
+
+	assert.Empty(t, config.VerifyPluginConfigMapTransition(nil, kernelWithRed))
+	assert.Empty(t, config.RunCandidateVerifiers(vppOnly, vppWithRed))
+	assert.Empty(t, config.VerifyPluginConfigMapTransition(vppOnly, kernelOnly))
+	assert.Empty(t, config.RunCandidateVerifiers(map[string]any{}, vppWithRed))
 }
