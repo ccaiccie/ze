@@ -1,0 +1,149 @@
+From: Ritika Chopra <r.chopra@vyos.io>
+Subject: [PATCH] linux-cp: preserve timestamp ordering for dump-imported VLANs
+
+Adapted from vyos/vyos-vpp-patches commit a70d075 (T9243) for FD.io VPP v26.06.
+
+VLAN LIPs created from RTM_GETLINK dump replies have no per-message timestamp
+context. Record a cutoff timestamp before sending the link dump request and use
+it as lip_create_ts for LIPs created from that dump so link notifications
+received after the dump request are not rejected as early messages.
+
+This change is released under the Apache License, Version 2.0, the licence
+of the VPP code it modifies (LICENSE in this directory).
+
+Upstream: https://github.com/FDio/vpp at c3200b88dc46bd380f00a49ca3392a102cc1980b
+(tag v26.06).
+
+diff --git a/src/plugins/linux-cp/lcp_nl.c b/src/plugins/linux-cp/lcp_nl.c
+index fa9661e..9d48bc5 100644
+--- a/src/plugins/linux-cp/lcp_nl.c
++++ b/src/plugins/linux-cp/lcp_nl.c
+@@ -58,10 +58,17 @@ typedef enum nl_event_type_t_
+   NL_EVENT_ERR,
+ } nl_event_type_t;
+ 
++typedef struct nl_link_dump_t_
++{
++  f64 ts;
++  u8 active;
++} nl_link_dump_t;
++
+ typedef struct nl_main
+ {
+ 
+   nl_status_t nl_status;
++  nl_link_dump_t link_dump;
+ 
+   struct nl_sock *sk_route;
+   struct nl_sock *sk_route_sync[NL_SOCK_TYPES_N];
+@@ -404,24 +411,48 @@ lcp_nl_route_send_dump_req (nl_sock_type_t sock_type, int msg_type)
+   nl_main_t *nm = &nl_main;
+   struct nl_sock *sk_route = nm->sk_route_sync[sock_type];
+   int err;
++  f64 dump_ts = 0;
+   struct rtgenmsg rt_hdr = {
+     .rtgen_family = AF_UNSPEC,
+   };
+ 
++  if (sock_type == NL_SOCK_TYPE_LINK)
++    {
++      nm->link_dump.active = 0;
++      dump_ts = vlib_time_now (vlib_get_main ());
++    }
++
+   err =
+     nl_send_simple (sk_route, msg_type, NLM_F_DUMP, &rt_hdr, sizeof (rt_hdr));
+ 
+   if (err < 0)
+     {
+       NL_ERROR ("Unable to send a dump request: %s", nl_geterror (err));
+     }
+   else
+-    NL_INFO ("Dump request sent via socket %d of type %d",
+-	     nl_socket_get_fd (sk_route), sock_type);
++    {
++      if (sock_type == NL_SOCK_TYPE_LINK)
++	{
++	  nm->link_dump.ts = dump_ts;
++	  nm->link_dump.active = 1;
++	}
++      NL_INFO ("Dump request sent via socket %d of type %d",
++	       nl_socket_get_fd (sk_route), sock_type);
++    }
+ 
+   return err;
+ }
+ 
++u8
++lcp_nl_get_link_dump_ts (f64 *ts)
++{
++  if (!nl_main.link_dump.active || !ts)
++    return 0;
++
++  *ts = nl_main.link_dump.ts;
++  return 1;
++}
++
+ static int
+ lcp_nl_route_dump_cb (struct nl_msg *msg, void *arg)
+ {
+@@ -722,7 +753,9 @@ nl_route_process (vlib_main_t *vm, vlib_node_runtime_t *node,
+ 	goto sync_later;                                                      \
+     }                                                                         \
+   while (!is_done);                                                           \
+-  nl_##fn##_sync_end ();
++  nl_##fn##_sync_end ();                                                      \
++  if (stype == NL_SOCK_TYPE_LINK)                                            \
++    nm->link_dump.active = 0;
+ 
+ 	    foreach_sock_type
+ #undef _
+@@ -769,6 +802,7 @@ nl_route_process (vlib_main_t *vm, vlib_node_runtime_t *node,
+ #define _(stype, mtype, tname, fn) lcp_nl_close_sync_socket (stype);
+ 	  foreach_sock_type
+ #undef _
++	  nm->link_dump.active = 0;
+ 	}
+       else
+ 	NL_ERROR ("Unknown status: %d", nm->nl_status);
+diff --git a/src/plugins/linux-cp/lcp_nl.h b/src/plugins/linux-cp/lcp_nl.h
+index df8f696..b398752 100644
+--- a/src/plugins/linux-cp/lcp_nl.h
++++ b/src/plugins/linux-cp/lcp_nl.h
+@@ -148,6 +148,8 @@ typedef struct nl_msg_info
+ 
+ extern struct nl_cache *lcp_nl_get_cache (lcp_nl_obj_t t);
+ extern int lcp_nl_drain_messages (void);
++/* Returns non-zero only while link-dump replies are being dispatched. */
++extern u8 lcp_nl_get_link_dump_ts (f64 *ts);
+ extern void lcp_nl_set_buffer_size (u32 buf_size);
+ extern void lcp_nl_set_batch_size (u32 batch_size);
+ extern void lcp_nl_set_batch_delay (u32 batch_delay_ms);
+diff --git a/src/plugins/linux-cp/lcp_router.c b/src/plugins/linux-cp/lcp_router.c
+index 4cf4748..1a31a54 100644
+--- a/src/plugins/linux-cp/lcp_router.c
++++ b/src/plugins/linux-cp/lcp_router.c
+@@ -416,6 +416,7 @@ lcp_router_link_add (struct rtnl_link *rl, void *ctx)
+ 	  lcp_itf_pair_t *sub_lip;
+ 	  int vlan;
+ 	  int rv;
++	  f64 dump_ts;
+ 	  u8 *ns = 0; /* FIXME */
+ 
+ 	  lip = lcp_itf_pair_get (lipi);
+@@ -472,8 +473,13 @@ lcp_router_link_add (struct rtnl_link *rl, void *ctx)
+ 
+ 	  sub_lip =
+ 	    lcp_itf_pair_get (lcp_itf_pair_find_by_phy (sub_phy_sw_if_index));
+-	  if (sub_lip && ctx)
+-	    sub_lip->lip_create_ts = ((nl_msg_info_t *) ctx)->ts;
++	  if (sub_lip)
++	    {
++	      if (ctx)
++		sub_lip->lip_create_ts = ((nl_msg_info_t *) ctx)->ts;
++	      else if (lcp_nl_get_link_dump_ts (&dump_ts))
++		sub_lip->lip_create_ts = dump_ts;
++	    }
+ 
+ 	  if (up)
+ 	    vnet_sw_interface_admin_up (vnet_get_main (), sub_phy_sw_if_index);

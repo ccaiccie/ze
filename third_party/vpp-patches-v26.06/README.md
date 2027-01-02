@@ -38,6 +38,10 @@ them.
 | 0114 (Ze) | Mark read-only FIB query API handlers (`ip_table_dump`, `ip_route_dump`, `ip_route_v2_dump`, `ip_route_lookup`, `ip_route_lookup_v2`, `mpls_route_dump`, `fib_source_dump`) MP-safe so dumps and exact lookups do not acquire the worker barrier or stop packet forwarding |
 | 0115 (Ze) | Add stateless cursor-paginated MP-safe `ip_route_v2_get` RPC (`~1 ms` / `512`-route chunks, single-table or `all_tables`) so single-threaded (`workers 0`) forwarding and concurrent main-thread control-plane RPCs are never stalled across large route scans |
 | 0116 (Ze) | Set explicit 30-byte `frame_overhead` on DPDK `net_virtio` and `net_virtio_user` drivers so host-MTU virtio NICs do not fail RX queue setup with `-EINVAL` under `no-multi-seg` |
+| 0117 (VyOS) | Track Linux-originated VLAN import (`lcp_itf_vlan_import_begin`/`end`) so `lcp-auto-subint` does not race `lcp_router_link_add`, clean up on host creation failure, and backdate `lip_create_ts` to `RTM_NEWLINK` timestamp (`vyos/vyos-vpp-patches` `a70d075`) |
+| 0118 (VyOS) | Preserve timestamp ordering for dump-imported VLAN LIPs (`lcp_nl_get_link_dump_ts`) so queued post-dump link updates are not rejected as early messages (`vyos/vyos-vpp-patches` `a70d075`) |
+| 0119 (VyOS) | Return `-NLE_BAD_SOCK` from `lcp_nl_drain_messages` without signaling `NL_EVENT_ERR` when `nm->sk_route` is closed, and avoid reopening `sk_route` from `lcp_nl_pair_add_cb` while `nm->nl_status == NL_STATUS_SYNC` (`vyos/vyos-vpp-patches` `a70d075`) |
+| 0120 (VyOS) | Sync only the MTU (`lcp_itf_pair_sync_mtu`) from `lcp_itf_mtu_change` so setting an MTU does not push stale admin-down state or re-sync addresses into Linux (`vyos/vyos-vpp-patches` `a70d075`) |
 | `ze/0100` (Ze) | Add a lab-only regression of control binding validation (`test pppoe cp-binding`), leaving the binding producer unchanged |
 | `ze/0101` (Ze) | Validate control binding software indices and refuse deletion unless both mappings identify the exact pair |
 | `ze/0102` (Ze) | Exercise the three receive lanes and control dispatch through the native graph (`test pppoe receive-bounds`) |
@@ -309,6 +313,19 @@ remains in `pmd-init-fail`. Adding `.frame_overhead` on `dpdk_driver_t`
 `dpdk_lib_init` (`src/plugins/dpdk/device/init.c`) ensures VPP always uses
 virtio's actual 30-byte overhead.
 
+## What 0117–0120 change
+
+Adapted from `vyos/vyos-vpp-patches` commit `a70d075` (T9243 and T9481) for VPP
+v26.06, keeping hunks disjoint from `0108` so `VPP_PROOF_VARIANT=without-0108`
+reverses cleanly:
+
+| Patch | Change |
+|-------|--------|
+| `0117` | `lcp_itf_vlan_import_begin`/`end` (`src/plugins/linux-cp/lcp_interface.h`, `lcp_interface_sync.c`) prevent `lcp_itf_interface_add_del` from racing `lcp_router_link_add` when Linux imports a VLAN with `lcp-auto-subint` on; `lcp_router.c` deletes `sub_phy_sw_if_index` on host creation failure and sets `sub_lip->lip_create_ts` to `msg_info->ts` |
+| `0118` | `lcp_nl.c`, `lcp_nl.h`, and `lcp_router.c` record a link-dump cutoff timestamp (`lcp_nl_get_link_dump_ts`) so VLAN LIPs created from `RTM_GETLINK` dumps accept notifications queued after the dump request |
+| `0119` | `lcp_nl_drain_messages` (`src/plugins/linux-cp/lcp_nl.c`) returns `-NLE_BAD_SOCK` without signaling `NL_EVENT_ERR` when `nm->sk_route` is `NULL`, and `lcp_nl_pair_add_cb` skips opening `sk_route` while `nm->nl_status == NL_STATUS_SYNC` |
+| `0120` | `lcp_itf_mtu_change` (`src/plugins/linux-cp/lcp_interface_sync.c`) calls `lcp_itf_pair_sync_mtu` / `lcp_itf_pair_walk_sync_mtu_hw_cb` (with `clib_error_t` cleanup matching v26.06) instead of `lcp_itf_pair_sync_state`, preventing MTU updates from pushing stale link-down state into Linux |
+
 ## Building and using it
 
 `Dockerfile` compiles the pinned v26.06 source with the root `*.patch` layer,
@@ -368,7 +385,7 @@ Every bundled binary component's licence and distribution clause (reviewed again
 
 | Component | Licence | Source archive | Distribution clause relied on |
 |-----------|---------|----------------|-------------------------------|
-| `vpp` (and Ze's patches `0098`–`0116`, `ze/0100`–`0105`, `vpp_plugins`, `vpp_crypto_engines`, `vpp_drivers`) | `Apache-2.0` | Not required | Apache-2.0 §4(a),(c): redistribute binary object form with a copy of the Licence (`licences/vpp-LICENSE`) and retain existing notices |
+| `vpp` (and Ze's patches `0098`–`0116`, VyOS `0117`–`0120`, `ze/0100`–`0105`, `vpp_plugins`, `vpp_crypto_engines`, `vpp_drivers`) | `Apache-2.0` | Not required | Apache-2.0 §4(a),(c): redistribute binary object form with a copy of the Licence (`licences/vpp-LICENSE`) and retain existing notices |
 | `dpdk` (`libdpdk.a` linked into `dpdk_plugin.so`) | `BSD-3-Clause` | Not required | BSD-3-Clause clauses 1–3: redistribute binaries reproducing copyright notice, conditions, and disclaimer (`licences/dpdk-LICENSE`) |
 | `libc6` (`libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2`) | `LGPL-2.1-or-later` | `sources/glibc_*.orig.tar.xz` (+ `.debian.tar.xz`, `.dsc`) | LGPL-2.1 §4 / §6(a): binary redistribution accompanied by copyright notice (`licences/libc6-copyright`) and the complete corresponding machine-readable source code as release assets |
 | `libnl-3-200`, `libnl-route-3-200` (`libnl-3.so.200`, `libnl-route-3.so.200`) | `LGPL-2.1-only` | `sources/libnl3_*.orig.tar.gz` (+ `.debian.tar.xz`, `.dsc`) | LGPL-2.1 §4 / §6(a): binary shared-library redistribution with notice (`licences/libnl-3-200-copyright`, `licences/libnl-route-3-200-copyright`) and complete corresponding source archives |

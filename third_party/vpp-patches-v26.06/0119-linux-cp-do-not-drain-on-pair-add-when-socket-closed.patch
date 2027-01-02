@@ -1,0 +1,56 @@
+From: Alex Kudentsov <43482574+alexk37@users.noreply.github.com>
+Subject: [PATCH] linux-cp: do not drain or open socket on pair add during resync
+
+Adapted from vyos/vyos-vpp-patches commit a70d075 (T9481) for FD.io VPP v26.06.
+
+During a netlink resynchronization, nl_route_process() closes nm->sk_route
+and suspends for sync_attempt_delay_ms before reopening it. Return
+-NLE_BAD_SOCK from lcp_nl_drain_messages() without signaling NL_EVENT_ERR when
+nm->sk_route is NULL, and avoid reopening nm->sk_route from
+lcp_nl_pair_add_cb() while nm->nl_status == NL_STATUS_SYNC so a pair added
+during the sync window neither leaks a socket nor aborts the resync round.
+
+This change is released under the Apache License, Version 2.0, the licence
+of the VPP code it modifies (LICENSE in this directory).
+
+Upstream: https://github.com/FDio/vpp at c3200b88dc46bd380f00a49ca3392a102cc1980b
+(tag v26.06).
+
+diff --git a/src/plugins/linux-cp/lcp_nl.c b/src/plugins/linux-cp/lcp_nl.c
+index 9d48bc5..68c29b5 100644
+--- a/src/plugins/linux-cp/lcp_nl.c
++++ b/src/plugins/linux-cp/lcp_nl.c
+@@ -840,9 +840,16 @@ lcp_nl_drain_messages (void)
+   int err;
+   nl_main_t *nm = &nl_main;
+ 
++  /* The notification socket is closed while a synchronization waits for its
++   * next attempt. There is nothing to drain then. Do not signal NL_EVENT_ERR:
++   * the process node is suspended and would only see the event after the link
++   * dump, aborting that synchronization.
++   */
++  if (!nm->sk_route)
++    return -NLE_BAD_SOCK;
++
+   /* Read until there's an error */
+-  while ((err = nm->sk_route ? nl_recvmsgs_default (nm->sk_route) :
+-			       -NLE_BAD_SOCK) > -1)
++  while ((err = nl_recvmsgs_default (nm->sk_route)) > -1)
+     ;
+ 
+   /* If there was an error other then EAGAIN, signal process node */
+@@ -869,8 +876,12 @@ lcp_nl_pair_add_cb (lcp_itf_pair_t *pair)
+ 
+   if (!nm->sk_route)
+     {
+-      NL_INFO ("pair_add_cb: Opening netlink socket, LCP pairs %u", lcp_itf_num_pairs ());
+-      lcp_nl_open_socket ();
++      if (nm->nl_status != NL_STATUS_SYNC)
++	{
++	  NL_INFO ("pair_add_cb: Opening netlink socket, LCP pairs %u",
++		   lcp_itf_num_pairs ());
++	  lcp_nl_open_socket ();
++	}
+     }
+   else if (!lcp_get_netlink_processing_active ())
+     lcp_nl_drain_messages ();
