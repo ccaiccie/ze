@@ -1466,12 +1466,14 @@ Predicates that require live kernel packet state (such as `tcp-flags`, `icmp-typ
 
 Ze keeps a 16-entry circular ring of offending wire frames (up to 4 KiB per frame, stored as hex) captured on cold error and panic paths. It records BGP RFC 7606 malformed UPDATEs, BGP header and length errors, and raw wire frames attached to recovered `taskguard` panics.
 
+When a malformed NLRI forces a BGP session reset, the captured `packets` entry also includes the optional `family` (such as `l2vpn/evpn`) and `route-hex` (hexadecimal octets of the offending route) fields alongside `peer`, `action` (`session-reset`), `reason`, and the full UPDATE `hex`.
+
 ```
 show system bad-packets
 show system bad-packets | first 10
 show system bad-packets | limit protocol bgp
 ```
-<!-- source: internal/core/badpacket/badpacket.go -- Record, Snapshot, MaxRecords, MaxPayloadBytes -->
+<!-- source: internal/core/badpacket/badpacket.go -- PacketRecord, Record, RecordWithRouteInInstance, Snapshot, MaxRecords, MaxPayloadBytes -->
 <!-- source: internal/component/cmd/show/bad_packets.go -- handleShowSystemBadPackets -->
 <!-- source: internal/core/taskguard/guard.go -- Guard.record -->
 

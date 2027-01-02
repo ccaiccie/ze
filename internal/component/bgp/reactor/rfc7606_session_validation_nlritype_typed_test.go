@@ -128,8 +128,8 @@ func TestRFC7606Section54DiscardsUnrecognizedMUPType(t *testing.T) {
 	registerMUPRecognizer(t)
 	s := nlriTypeTestSession()
 
-	keep := mupWireNLRI(4, 0xaa)
-	drop := mupWireNLRI(5, 0xbb) // route type 5 is not defined
+	keep := mupWireNLRI(4, 0, 0, 0, 0, 0, 0, 0, 1, 32, 192, 0, 2, 1) // 8B RD + EP len 32 + 4B IPv4
+	drop := mupWireNLRI(5, 0xbb)                                     // route type 5 is not defined
 	nlri := append(append([]byte{}, keep...), drop...)
 
 	body := makeUpdateBody(nil, mpReachAttrs(mupFam, nlri), nil)

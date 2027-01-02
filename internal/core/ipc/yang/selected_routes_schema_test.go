@@ -30,9 +30,11 @@ func TestSelectedRoutesSchemaMatchesPublicValues(t *testing.T) {
 	require.Equal(t, rpc.SelectedRouteOutcome(1), rpc.SelectedWritten)
 	require.Equal(t, rpc.SelectedRouteOutcome(6), rpc.SelectedHeldBack)
 	require.Equal(t, rpc.SelectedRouteOutcome(7), rpc.SelectedRefused)
-	identitySchemaChild(t, kind.SubStatements(), "range", "1..7")
+	require.Equal(t, rpc.SelectedRouteOutcome(8), rpc.SelectedRetry)
+	identitySchemaChild(t, kind.SubStatements(), "range", "1..8")
 	refusal := identitySchemaChild(t, results.SubStatements(), "leaf", "refusal")
 	cause := identitySchemaChild(t, refusal.SubStatements(), "type", "uint8")
 	require.Equal(t, rpc.SelectedRefusal(3), rpc.SelectedRefusalBuild)
-	identitySchemaChild(t, cause.SubStatements(), "range", "1..3")
+	require.Equal(t, rpc.SelectedRefusal(4), rpc.SelectedRefusalKey)
+	identitySchemaChild(t, cause.SubStatements(), "range", "1..4")
 }

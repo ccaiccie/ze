@@ -106,6 +106,7 @@ const (
 	SelectedUnchanged
 	SelectedHeldBack
 	SelectedRefused
+	SelectedRetry
 )
 
 // SelectedRefusal says why the writer could not announce a route to this peer.
@@ -118,6 +119,7 @@ const (
 	SelectedRefusalSize
 	SelectedRefusalNextHop
 	SelectedRefusalBuild
+	SelectedRefusalKey
 )
 
 // String returns the human-readable cause of r.
@@ -131,6 +133,8 @@ func (r SelectedRefusal) String() string {
 		return "the route has no next hop this peer can use"
 	case SelectedRefusalBuild:
 		return "the attributes of the route cannot be encoded for this peer"
+	case SelectedRefusalKey:
+		return "the route has no valid key for its address family"
 	default:
 		// Wire values are open; unknown numeric causes render clearly.
 		var tb textbuf.Buffer
@@ -157,6 +161,8 @@ func (o SelectedRouteOutcome) String() string {
 		return "held-back"
 	case SelectedRefused:
 		return "refused"
+	case SelectedRetry:
+		return "retry"
 	default:
 		// Wire values are open; unknown numeric outcomes render clearly.
 		var tb textbuf.Buffer
@@ -241,13 +247,19 @@ func selectedResultRevision(result *SelectedRouteResult, kind SelectedRouteKind,
 	switch result.Outcome {
 	case SelectedRefused:
 		if kind == SelectedRouteAbsent {
-			return errors.New("absence cannot complete as refused")
+			if result.Refusal != SelectedRefusalKey {
+				return errors.New("absence cannot complete as refused")
+			}
 		}
 		if result.Refusal == SelectedRefusalUnspecified {
 			return errors.New("a refused route names no cause")
 		}
-		if result.Refusal > SelectedRefusalBuild {
+		if result.Refusal > SelectedRefusalKey {
 			return fmt.Errorf("refusal %d is unknown", result.Refusal)
+		}
+	case SelectedRetry:
+		if result.CurrentRevision == 0 {
+			return errors.New("retry result has no current revision")
 		}
 	case SelectedWritten:
 		if kind == SelectedRouteAbsent {
@@ -350,5 +362,5 @@ func SelectRoutesItemSizes(route SelectedRoute) (int, int, error) {
 
 func selectedRouteWidestResult(route SelectedRoute) SelectedRouteResult {
 	return SelectedRouteResult{Family: route.Family, KeyNLRI: route.KeyNLRI,
-		Revision: route.Revision, CurrentRevision: math.MaxUint64, Outcome: SelectedRefused, Refusal: SelectedRefusalBuild}
+		Revision: route.Revision, CurrentRevision: math.MaxUint64, Outcome: SelectedRefused, Refusal: SelectedRefusalKey}
 }

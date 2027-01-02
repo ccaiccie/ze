@@ -4112,16 +4112,26 @@ counts nothing and carries no warning, because no write was attempted.
 <!-- test: internal/component/bgp/plugins/rib/rib_origin_session_end_test.go TestRIBOriginCountsAWriteWhoseSessionEndedBeforeTheAnswer, TestRIBOriginCountFollowsTheAnswerOfACanceledWrite, TestRIBOriginWithNoSessionCountsNothing -->
 
 The writer can answer that a peer cannot be sent the selected route
-(`rpc.SelectedRefused`), after it withdrew the version the peer held. The RIB
-settles that key as it settles a suppressed one and does not send the route
-again. The refused origin leaves the election at once, so the peer is sent the
-next best route. When a caller waits for the admission, the RIB also removes the
-origin and gives the caller the cause. When no caller waits, as at a session start
-or a refresh, the RIB keeps the origin outside the election, and elects it again
-on the next session of that peer and when the export policy of its own routes
-changes.
-<!-- source: internal/component/bgp/plugins/rib/rib_selected_dispatch.go -- completeLocked -->
-<!-- source: internal/component/bgp/plugins/rib/rib_origins.go -- noteOriginDeliveriesLocked, reofferRefusedOriginsLocked, originRefusal, originIntake -->
+(`rpc.SelectedRefused`), after it withdrew the version the peer held, or with
+`rpc.SelectedRouteAbsent` when the refusal is `rpc.SelectedRefusalKey` (`4`, no
+valid key for the family). In `completeLocked`, `bgp-rib` handles per-item
+outcomes independently so one bad route never stalls sibling traffic or End-of-RIB:
+
+- **`rpc.SelectedRefused`:** Calls `destination.warnSelectedRefusalLocked` to emit
+  a 1/s Warn log naming `peer`, `source`, `family`, `refusal`, and `route-hex`,
+  settles the key as withdrawn/acknowledged (including clearing `SelectedRefusalKey`
+  from `first` so End-of-RIB finishes without blocking), and removes a refused
+  origin from the election immediately. When a caller waits for admission, the
+  RIB returns the cause; when no caller waits, the RIB keeps the origin outside
+  the election until the next session of that peer or an export-policy change for
+  own routes.
+- **`rpc.SelectedRetry` (`8`):** Leaves the key pending/unsettled (`refused` error
+  joined) while continuing the rest of the batch so sibling routes settle cleanly.
+  `noteOriginDeliveriesLocked` treats `SelectedRetry` alongside
+  `SelectedStaleRevision` as unsettled.
+<!-- source: internal/component/bgp/plugins/rib/rib_selected_dispatch.go -- completeLocked, warnSelectedRefusalLocked -->
+<!-- source: internal/component/bgp/plugins/rib/rib_origins.go -- originDelivery, noteOriginDeliveriesLocked, reofferRefusedOriginsLocked, originRefusal, originIntake -->
+<!-- source: pkg/plugin/rpc/selected.go -- SelectedRetry, SelectedRefused, SelectedRefusalKey, SelectedRouteAbsent -->
 <!-- test: internal/component/bgp/plugins/rib/rib_origin_refused_test.go TestRIBOriginRefusedWithNoCallerIsNotElected, TestRIBOriginRefusedAnswersTheCaller, TestSelectedDispatchRefusedRouteIsSettled -->
 
 A contribution is one origin per scope, family and prefix, so intake never

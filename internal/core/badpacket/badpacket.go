@@ -34,6 +34,8 @@ type PacketRecord struct {
 	MessageType     string    `json:"message-type,omitempty"`
 	Action          string    `json:"action"`
 	Reason          string    `json:"reason"`
+	Family          string    `json:"family,omitempty"`
+	RouteHex        string    `json:"route-hex,omitempty"`
 	Length          int       `json:"length"`
 	Truncated       bool      `json:"truncated,omitempty"`
 	Hex             string    `json:"hex"`
@@ -85,6 +87,19 @@ func Record(protocol, peer, messageType, action, reason string, raw []byte) stri
 // ring and returns its monotonic identifier ("pkt-<N>"). Safe for concurrent
 // use.
 func RecordInInstance(instance, protocol, peer, messageType, action, reason string, raw []byte) string {
+	id, _ := recordEntry(instance, protocol, peer, messageType, action, reason, "", "", raw)
+	return id
+}
+
+// RecordWithRouteInInstance stores an offending wire frame scoped to
+// networkInstance together with its address family and offending route hex,
+// returning its monotonic sequence number. Safe for concurrent use.
+func RecordWithRouteInInstance(networkInstance, protocol, peer, msgType, action, reason, fam, routeHex string, raw []byte) uint64 {
+	_, seq := recordEntry(networkInstance, protocol, peer, msgType, action, reason, fam, routeHex, raw)
+	return seq
+}
+
+func recordEntry(instance, protocol, peer, messageType, action, reason, fam, routeHex string, raw []byte) (string, uint64) {
 	norm := normalizeInstance(instance)
 	origLen := len(raw)
 	truncated := origLen > MaxPayloadBytes
@@ -104,6 +119,8 @@ func RecordInInstance(instance, protocol, peer, messageType, action, reason stri
 		MessageType:     messageType,
 		Action:          action,
 		Reason:          reason,
+		Family:          fam,
+		RouteHex:        routeHex,
 		Length:          origLen,
 		Truncated:       truncated,
 		Hex:             hexPayload,
@@ -114,7 +131,7 @@ func RecordInInstance(instance, protocol, peer, messageType, action, reason stri
 	}
 	defaultRing.mu.Unlock()
 
-	return id
+	return id, seq
 }
 
 // Snapshot returns recorded bad packets ordered newest-first as a non-nil slice.

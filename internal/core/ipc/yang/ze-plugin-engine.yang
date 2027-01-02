@@ -2829,14 +2829,14 @@ matching namespace and event-type.";
                     ze:help "Final writer selected-stream frontier";
                 }
                 leaf outcome {
-                    type uint8 { range "1..7"; }
+                    type uint8 { range "1..8"; }
                     mandatory true;
-                    description "1 written, 2 suppressed, 3 absent, 4 stale revision, 5 unchanged, 6 held back by a direct route, 7 refused. Unchanged retains an ordinary local origin at the requested revision without another announcement; held back leaves the standing direct route in place until it is withdrawn; refused means this peer cannot be sent the route, any earlier version was withdrawn, and the same route is not to be sent again.";
+                    description "1 written, 2 suppressed, 3 absent, 4 stale revision, 5 unchanged, 6 held back by a direct route, 7 refused, 8 retry. Unchanged retains an ordinary local origin at the requested revision without another announcement; held back leaves the standing direct route in place until it is withdrawn; refused means this peer cannot be sent the route, any earlier version was withdrawn, and the same route is not to be sent again; retry means a transient per-route error stopped this route while sibling routes in the batch keep running.";
                     ze:help "Final selected-output outcome";
                 }
                 leaf refusal {
-                    type uint8 { range "1..3"; }
-                    description "Why the route was refused. 1: it does not fit in the largest message the peer accepts. 2: it has no next hop the peer can use. 3: its attributes cannot be encoded for the peer. Present only beside outcome 7.";
+                    type uint8 { range "1..4"; }
+                    description "Why the route was refused. 1: it does not fit in the largest message the peer accepts. 2: it has no next hop the peer can use. 3: its attributes cannot be encoded for the peer. 4: the route has no valid key for its address family. Present only beside outcome 7.";
                     ze:help "Cause of a refused route.";
                 }
             }

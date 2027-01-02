@@ -55,14 +55,25 @@ Any other length resets the session. RFC 7606 Section 5.3 makes the attribute
 incorrect when the length of an NLRI is inconsistent with the AFI/SAFI, and
 Section 3(j) requires the reset when the NLRI cannot be parsed. RFC 9136 asks for
 treat-as-withdraw for some combinations of field values, and names no reaction to a
-wrong Length. EVPN registers the check as its `nlrisyntax` Retain answer
-(`retainEVPNNLRI`), and `typedNLRIEdit` reaches it through that registry.
+wrong Length. EVPN registers the outer length check as its `nlrisyntax` Retain
+answer (`retainEVPNNLRI`), and `typedNLRIEdit` reaches it through that registry.
 
-The check reads the Length alone. A route whose Length is accepted and whose inner
-address length octet disagrees with it is not refused here.
+`retainEVPNNLRI` checks the outer Length field alone. Immediately after
+`RetainUpdate` succeeds, `typedNLRIEdit` (`typedNLRIEditDetail` ->
+`validateNLRIKeys`) invokes `nlrisplit.RegisteredReceiveKey` (`keyEVPN`) with
+zero heap allocations on the session's receive path to validate inner MAC
+address length, IP address length, and IP prefix length bounds against the route
+type and outer Length. Any inconsistency triggers `NOTIFICATION 3/9`, logs a Warn
+event with `peer`, `family`, `reason`, and `route-hex`, and records the offending
+route in `badpacket.RecordWithRouteInInstance`, preventing unkeyable EVPN routes
+from reaching the RIB or forward workers.
 
 <!-- source: internal/component/bgp/message/evpn_nlri.go -- validEVPNNLRILengths, validEVPNRouteLength, retainEVPNNLRI -->
-<!-- source: internal/component/bgp/reactor/session_validation_nlritype.go -- typedNLRIEdit -->
+<!-- source: internal/core/bgp/nlri/nlrisplit/evpn_key.go -- keyEVPN -->
+<!-- source: internal/core/bgp/nlri/nlrisplit/prefix_key.go -- RegisteredReceiveKey -->
+<!-- source: internal/component/bgp/reactor/session_validation_nlritype.go -- typedNLRIEdit, typedNLRIEditDetail, validateNLRIKeys -->
+<!-- source: internal/component/bgp/reactor/session_validation.go -- rfc7606ResetNotificationWithRoute -->
+<!-- source: internal/core/badpacket/badpacket.go -- RecordWithRouteInInstance -->
 
 ---
 

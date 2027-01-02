@@ -133,6 +133,7 @@ const frrLogPath = "/tmp/frr.log"
 const (
 	frrFamilyIPv4VPN        = "ipv4 vpn"
 	frrFamilyIPv6Unicast    = "ipv6 unicast"
+	gobgpFamilyEVPN         = "evpn"
 	gobgpFamilyIPv4         = "ipv4"
 	gobgpFamilyIPv4Flowspec = "ipv4-flowspec"
 	gobgpFamilyIPv4MUP      = "ipv4-mup"
@@ -313,11 +314,12 @@ const (
 // Lab addresses. networkHostAddress gives each peer a host number on the
 // scenario's own /24, and these are the spellings on the default network.
 const (
-	zeLabAddress       = "172.30.0.2"
-	frrLabAddress      = "172.30.0.3"
-	gobgpLabAddress    = "172.30.0.5"
-	pmacctLabAddress   = "172.30.0.13"
-	vrrpVirtualAddress = "172.30.0.100"
+	zeLabAddress             = "172.30.0.2"
+	frrLabAddress            = "172.30.0.3"
+	gobgpLabAddress          = "172.30.0.5"
+	malformedEVPNKeyRouteHex = "05220000fc00000000080000000000000000000000000000210a01020000000000000641"
+	pmacctLabAddress         = "172.30.0.13"
+	vrrpVirtualAddress       = "172.30.0.100"
 	// nextHopSelfFromZe is FRR's path line for a route Ze sent with its own
 	// address as NEXT_HOP; injectorNextHopFromZe is the same route relayed with
 	// the raw injector's (172.30.0.9) NEXT_HOP left in place.

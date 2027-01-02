@@ -6,10 +6,17 @@ package nlrisplit
 
 import "encoding/binary"
 
+// vplsNLRILength is the exact payload length of an RFC 4761 Section 3.2.2 VPLS
+// NLRI after its two-octet Length field (RD:8 + VEID:2 + VBO:2 + VBS:2 + LabelBase:3).
+const vplsNLRILength = 17
+
 // keyVPLS implements RFC 4761 Section 3.5 equivalence: RD, VE ID and VE Block
 // Offset. Neither VE Block Size nor Label Base participates in path selection.
 func keyVPLS(raw, _ []byte, _ bool) ([]byte, error) {
-	if len(raw) < 19 || int(binary.BigEndian.Uint16(raw[:2])) != len(raw)-2 {
+	if len(raw) != 2+vplsNLRILength {
+		return nil, errPrefixKey
+	}
+	if int(binary.BigEndian.Uint16(raw[:2])) != vplsNLRILength {
 		return nil, errPrefixKey
 	}
 	return raw[2:14], nil

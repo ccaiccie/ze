@@ -6,6 +6,7 @@ package reactor
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -140,6 +141,9 @@ func selectedExportKind(peer *Peer, session *Session, owner plugin.SelectedOwner
 func (a *reactorAPIAdapter) selectRoute(ctx context.Context, peer *Peer, session *Session, owner plugin.SelectedOwner, snapshot *disseminationSnapshot, kind filterapi.ExportKind, route rpc.SelectedRoute, refresh bool) (rpc.SelectedRouteResult, error) {
 	fam, key, err := selectedNativeKey(route)
 	if err != nil {
+		if isSelectedKeyRefusal(err) {
+			return refuseSelectedRoute(peer, route, err), nil
+		}
 		return rpc.SelectedRouteResult{}, err
 	}
 	work := selectedWrite{output: selectedOutput{owner: owner, key: key, revision: route.Revision, kind: kind},
@@ -151,9 +155,9 @@ func (a *reactorAPIAdapter) selectRoute(ctx context.Context, peer *Peer, session
 	switch route.Kind {
 	case rpc.SelectedRouteAbsent:
 		work.absent = true
-		return a.writeSelected(ctx, peer, &work, nil)
+		return a.writeSelectedSettled(ctx, peer, &work, nil)
 	case rpc.SelectedRouteOrigin:
-		return a.selectOrigin(ctx, peer, &work, fam, key)
+		return settleSelectedOriginResult(ctx, a, peer, session, &work, fam, key)
 	case rpc.SelectedRouteReceived:
 	case rpc.SelectedRouteUnspecified:
 		return rpc.SelectedRouteResult{}, errors.New("select-routes: selection kind is unspecified")
@@ -162,6 +166,9 @@ func (a *reactorAPIAdapter) selectRoute(ctx context.Context, peer *Peer, session
 	}
 	write, err := sourceReceipts.admitWrite(route.SourceReceipt, owner, route.Route.SourcePolicyEpoch)
 	if err != nil {
+		if ctx.Err() == nil && !session.writerRetired.Load() && isSelectedRetryError(err) {
+			return retrySelectedRoute(route), nil
+		}
 		return rpc.SelectedRouteResult{}, err
 	}
 	defer write.complete()
@@ -171,7 +178,7 @@ func (a *reactorAPIAdapter) selectRoute(ctx context.Context, peer *Peer, session
 		return rpc.SelectedRouteResult{}, err
 	}
 	if source.info.peer == peer {
-		return a.writeSelected(ctx, peer, &work, nil)
+		return a.writeSelectedSettled(ctx, peer, &work, nil)
 	}
 	ctx, release := write.writeContext(ctx)
 	defer release()
@@ -181,10 +188,23 @@ func (a *reactorAPIAdapter) selectRoute(ctx context.Context, peer *Peer, session
 	var spans []relayAttrSpan
 	update, id, _, err := a.buildRelayUpdate([]rpc.StoredRoute{*route.Route}, &source, &spans)
 	if err != nil {
+		if ctx.Err() == nil && !session.writerRetired.Load() {
+			if isSelectedRetryError(err) {
+				return retrySelectedRoute(route), nil
+			}
+			if isSelectedPermanentRefusalError(err) {
+				work.refused = err
+				return a.writeSelectedSettled(ctx, peer, &work, nil)
+			}
+		}
 		return rpc.SelectedRouteResult{}, err
 	}
 	defer a.r.recentUpdates.Release(id)
 	if err := selectedStoredPath(route, fam, key, update.WireUpdate); err != nil {
+		if errors.Is(err, errRouteKeyMalformed) {
+			work.refused = err
+			return a.writeSelectedSettled(ctx, peer, &work, nil)
+		}
 		return rpc.SelectedRouteResult{}, err
 	}
 	stage := selectedForwardStage{write: &work}
@@ -205,10 +225,142 @@ func (a *reactorAPIAdapter) selectRoute(ctx context.Context, peer *Peer, session
 			// The stage holds the withdrawal of the version the peer may hold, and
 			// it is written below. The refusal was logged and counted already.
 		default:
+			if ctx.Err() == nil && !session.writerRetired.Load() {
+				if isSelectedRetryError(err) {
+					return retrySelectedRoute(route), nil
+				}
+				if isSelectedPermanentRefusalError(err) {
+					work.refused = err
+					return a.writeSelectedSettled(ctx, peer, &work, nil)
+				}
+			}
 			return rpc.SelectedRouteResult{}, err
 		}
 	}
-	return a.writeSelected(ctx, peer, &work, stage.items)
+	return a.writeSelectedSettled(ctx, peer, &work, stage.items)
+}
+
+func settleSelectedOriginResult(ctx context.Context, a *reactorAPIAdapter, peer *Peer, session *Session, work *selectedWrite, fam family.Family, key fwdPathKey) (rpc.SelectedRouteResult, error) {
+	result, err := a.selectOrigin(ctx, peer, work, fam, key)
+	if err != nil {
+		if ctx.Err() == nil && !session.writerRetired.Load() && isSelectedRetryError(err) {
+			return retrySelectedRoute(work.route), nil
+		}
+		return rpc.SelectedRouteResult{}, err
+	}
+	return result, nil
+}
+
+func (a *reactorAPIAdapter) writeSelectedSettled(ctx context.Context, peer *Peer, work *selectedWrite, items []fwdItem) (rpc.SelectedRouteResult, error) {
+	result, err := a.writeSelected(ctx, peer, work, items)
+	if err != nil {
+		if ctx.Err() == nil && !work.session.writerRetired.Load() && isSelectedRetryError(err) {
+			return retrySelectedRoute(work.route), nil
+		}
+		return rpc.SelectedRouteResult{}, err
+	}
+	return result, nil
+}
+
+func retrySelectedRoute(route rpc.SelectedRoute) rpc.SelectedRouteResult {
+	current := route.Revision
+	if current == 0 {
+		current = 1
+	}
+	return rpc.SelectedRouteResult{
+		Family:          route.Family,
+		KeyNLRI:         route.KeyNLRI,
+		Revision:        route.Revision,
+		CurrentRevision: current,
+		Outcome:         rpc.SelectedRetry,
+	}
+}
+
+func refuseSelectedRoute(peer *Peer, route rpc.SelectedRoute, causeErr error) rpc.SelectedRouteResult {
+	cause := selectedRefusalCause(causeErr)
+	if peer != nil {
+		peer.recordRefusal(routeBuildFailed, 1, refusalDetail{fix: staticRouteFix})
+		peer.reportSelectedRefusal(route, cause, causeErr)
+	}
+	return rpc.SelectedRouteResult{
+		Family:          route.Family,
+		KeyNLRI:         route.KeyNLRI,
+		Revision:        route.Revision,
+		CurrentRevision: route.Revision,
+		Outcome:         rpc.SelectedRefused,
+		Refusal:         cause,
+	}
+}
+
+func isSelectedKeyRefusal(err error) bool {
+	if errors.Is(err, errRouteKeyMalformed) {
+		return true
+	}
+	return errors.Is(err, errRelayFamily)
+}
+
+func isSelectedRetryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errRelayBufferPool) {
+		return true
+	}
+	if errors.Is(err, errRelayNoSource) {
+		return true
+	}
+	if errors.Is(err, errWritePathBusy) {
+		return true
+	}
+	if errors.Is(err, errAdjOutPolicy) {
+		return true
+	}
+	if errors.Is(err, rpc.ErrRouteSourceEnded) {
+		return true
+	}
+	if errors.Is(err, rpc.ErrRouteUnsettled) {
+		return true
+	}
+	return errors.Is(err, errAdjOutSession)
+}
+
+func isSelectedPermanentRefusalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isSelectedKeyRefusal(err) {
+		return true
+	}
+	if isRouteScopedSendError(err) {
+		return true
+	}
+	switch {
+	case errors.Is(err, errExportRewriteUnbuilt),
+		errors.Is(err, errAnnounceTooLarge),
+		errors.Is(err, errRelayTooLarge),
+		errors.Is(err, errRelayAttrs),
+		errors.Is(err, errRelayIncompleteRoute),
+		errors.Is(err, errRelayNLRIFraming),
+		errors.Is(err, errRelayNextHopLen),
+		errors.Is(err, errAnnounceNextHopUnencodable),
+		errors.Is(err, errNextHopPeerOwn),
+		errors.Is(err, ErrNextHopUnset),
+		errors.Is(err, ErrNextHopIncompatible),
+		errors.Is(err, ErrNextHopSelfNoLocal),
+		errors.Is(err, ErrNextHopLinkLocalOnly):
+		return true
+	}
+	return false
+}
+
+func selectedRouteHex(route rpc.SelectedRoute) string {
+	if len(route.KeyNLRI) > 0 {
+		return hex.EncodeToString(route.KeyNLRI)
+	}
+	if route.Route != nil && len(route.Route.NLRI) > 0 {
+		return hex.EncodeToString(route.Route.NLRI)
+	}
+	return ""
 }
 
 // stageSelected MUST release the shared dispatch lock before any socket write,
@@ -261,14 +413,14 @@ func selectedNativeKey(route rpc.SelectedRoute) (family.Family, fwdPathKey, erro
 	}
 	split := nlrisplit.Get(fam)
 	if split == nil {
-		return fam, fwdPathKey{}, errAdjOutProvenance
+		return fam, fwdPathKey{}, fmt.Errorf("%w: %w", errRouteKeyMalformed, errAdjOutProvenance)
 	}
 	count, err := split(route.KeyNLRI, false, nil)
 	if err != nil {
-		return fam, fwdPathKey{}, err
+		return fam, fwdPathKey{}, fmt.Errorf("%w: %w", errRouteKeyMalformed, err)
 	}
 	if count != 1 {
-		return fam, fwdPathKey{}, errors.New("select-routes: native key must name exactly one path")
+		return fam, fwdPathKey{}, fmt.Errorf("%w: select-routes: native key must name exactly one path", errRouteKeyMalformed)
 	}
 	var key fwdPathKey
 	var scratch [nlrisplit.PrefixKeyScratchSize]byte

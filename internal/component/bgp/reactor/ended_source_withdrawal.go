@@ -111,17 +111,20 @@ func endedPathsOf(update *ReceivedUpdate) (paths []endedPath, announces bool, er
 	err = fwdBodySections(update.WireUpdate.Payload(), func(data []byte, fam family.Family, withdraw, _ bool) error {
 		return fwdProvenancePaths(data, fam, encoding, withdraw, func(native []byte, received uint32, addPath bool) error {
 			path := endedPath{addPath: addPath, announced: !withdraw}
-			if keyErr := fwdPathKeyFor(&path.path, fam, received, native, withdraw, scratch[:]); keyErr != nil {
-				return keyErr
+			// Unkeyable paths were never installed under a slot key and produce no withdrawal.
+			if fwdPathKeyFor(&path.path, fam, received, native, withdraw, scratch[:]) == nil {
+				paths = append(paths, path)
+				announces = announces || path.announced
+				withdraws = withdraws || withdraw
 			}
-			paths = append(paths, path)
-			announces = announces || path.announced
-			withdraws = withdraws || withdraw
 			return nil
 		})
 	})
 	if err != nil {
 		return nil, false, err
+	}
+	if len(paths) == 0 {
+		return nil, false, nil
 	}
 	if !announces {
 		return paths, false, nil
@@ -272,9 +275,9 @@ func (s *Session) writeEndedWithdrawals(item *fwdItem) (result error) {
 			s.retireWrite(result)
 		}
 	}()
-	paths, err := item.namedPaths(bgpctx.Registry.Get(s.sendCtxID))
-	if err != nil {
-		return err
+	paths := item.namedPaths(bgpctx.Registry.Get(s.sendCtxID))
+	if len(paths) == 0 {
+		return nil
 	}
 	ended := endedUpdate{source: item.receivedPeer, generation: item.receivedGeneration, message: item.sourceMessageID}
 	withdrawals, err := item.peer.adjOut.endedWithdrawals(s, item.peer, ended, paths)
@@ -289,58 +292,142 @@ func (s *Session) writeEndedWithdrawals(item *fwdItem) (result error) {
 	return s.writeSlotWithdrawals(item.peer, withdrawals)
 }
 
+// forwardedOwedWithdrawals returns previously advertised slots of source on
+// destination peer matching paths from a failing live forward item. Selected
+// routes and routes owned by any other source stay untouched.
+// Caller MUST hold writeMu of session.
+func (a *adjRIBOut) forwardedOwedWithdrawals(session *Session, peer, source *Peer, generation uint64, paths []endedPath) ([]slotWithdrawal, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.session != session {
+		return nil, errAdjOutSession
+	}
+	var withdrawals []slotWithdrawal
+	for i := range paths {
+		owner := adjOutPath{source: source, received: paths[i].path.received, addPath: paths[i].addPath}
+		key := adjOutKey{path: paths[i].path, addPath: peer.addPathFor(paths[i].path.family)}
+		key.path.received = 0
+		if key.addPath {
+			id, sent := a.sourcePaths[adjOutSourceKeyFor(&key, owner)]
+			if !sent {
+				continue
+			}
+			key.path.received = id
+		}
+		entry := a.routes[key]
+		if entry == nil {
+			continue
+		}
+		if entry.hasSelection() {
+			continue
+		}
+		if !adjOutSameOwner(entry.owner, owner) {
+			continue
+		}
+		if entry.owner.generation > generation {
+			continue
+		}
+		if record := a.owed[key]; record != nil {
+			record.epoch++
+		}
+		withdrawal, err := withdrawalOfSlot(key, entry)
+		if err != nil {
+			return nil, err
+		}
+		withdrawals = append(withdrawals, withdrawal)
+	}
+	return withdrawals, nil
+}
+
+// writeForwardedOwedWithdrawals withdraws previously advertised keyable routes
+// belonging to a failing live forward item without affecting routes owned by
+// another source. Caller MUST hold s.writeMu and MUST flush.
+func (s *Session) writeForwardedOwedWithdrawals(item *fwdItem, startBody, startUpdate int, includeRemovals bool) error {
+	if item.authority != adjOutForwarded {
+		return nil
+	}
+	if item.session != s {
+		return nil
+	}
+	if item.receivedPeer == nil {
+		return nil
+	}
+	if s.tearingDown.Load() {
+		return nil
+	}
+	paths := item.namedPathsFrom(startBody, startUpdate, includeRemovals, bgpctx.Registry.Get(s.sendCtxID))
+	if len(paths) == 0 {
+		return nil
+	}
+	withdrawals, err := item.peer.adjOut.forwardedOwedWithdrawals(s, item.peer, item.receivedPeer, item.receivedGeneration, paths)
+	if errors.Is(err, errAdjOutSession) {
+		// refuse-by-default: guards writeSlotWithdrawals -- destination session changed before reading adjOut
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(withdrawals) == 0 {
+		return nil
+	}
+	parent := s.sentForward
+	s.clearItemFacts()
+	defer func() {
+		s.clearItemFacts()
+		s.sentForward = parent
+	}()
+	return s.writeSlotWithdrawals(item.peer, withdrawals)
+}
+
 // namedPaths reads the routes that item withdraws and announces, as its source named
 // them. Its bodies carry the framing and the Path Identifiers of the destination,
 // which encoding describes, and writePath answers the identity that the source gave.
 // A route that the UPDATE withdraws and announces is an announced one: the splitters
 // dropped its withdrawal when they built the bodies (prepareFwdProvenance).
 // An item that withdrawAfterSourceEnd queued names its routes itself.
-func (item *fwdItem) namedPaths(encoding *bgpctx.EncodingContext) ([]endedPath, error) {
-	if item.endedPaths != nil {
-		return item.endedPaths, nil
+func (item *fwdItem) namedPaths(encoding *bgpctx.EncodingContext) []endedPath {
+	return item.namedPathsFrom(0, 0, true, encoding)
+}
+
+func (item *fwdItem) namedPathsFrom(startBody, startUpdate int, includeRemovals bool, encoding *bgpctx.EncodingContext) []endedPath {
+	if startBody == 0 && startUpdate == 0 && item.endedPaths != nil {
+		return item.endedPaths
 	}
 	var paths []endedPath
 	var scratch [nlrisplit.PrefixKeyScratchSize]byte
-	read := func(part *fwdItem) error {
+	read := func(part *fwdItem, bodyFrom, updateFrom int) {
 		visit := func(data []byte, fam family.Family, withdraw, multiprotocol bool) error {
 			occurrence := 0
-			return fwdProvenancePaths(data, fam, encoding, withdraw, func(native []byte, _ uint32, _ bool) error {
+			_ = fwdProvenancePaths(data, fam, encoding, withdraw, func(native []byte, _ uint32, _ bool) error {
 				source, err := part.writePath(fam, native, withdraw, multiprotocol, occurrence)
-				if err != nil {
-					return err
+				if err == nil {
+					occurrence++
+					path := endedPath{addPath: source.addPath, announced: !withdraw}
+					if fwdPathKeyFor(&path.path, fam, source.received, native, withdraw, scratch[:]) == nil {
+						paths = append(paths, path)
+					}
 				}
-				occurrence++
-				path := endedPath{addPath: source.addPath, announced: !withdraw}
-				if err := fwdPathKeyFor(&path.path, fam, source.received, native, withdraw, scratch[:]); err != nil {
-					return err
-				}
-				paths = append(paths, path)
 				return nil
 			})
+			return nil
 		}
-		part.writeBody = 0
-		for _, body := range part.rawBodies {
-			if err := fwdBodySections(body, visit); err != nil {
-				return err
-			}
+		part.writeBody = bodyFrom
+		for _, body := range part.rawBodies[bodyFrom:] {
+			_ = fwdBodySections(body, visit)
 			part.writeBody++
 		}
-		for _, update := range part.updates {
-			if err := fwdUpdateSections(update, visit); err != nil {
-				return err
-			}
+		part.writeBody = len(part.rawBodies) + updateFrom
+		for _, update := range part.updates[updateFrom:] {
+			_ = fwdUpdateSections(update, visit)
 			part.writeBody++
 		}
-		return nil
 	}
-	for i := range item.policyRemovals {
-		removal := policyRemovalItem(item, &item.policyRemovals[i])
-		if err := read(&removal); err != nil {
-			return nil, err
+	if includeRemovals {
+		for i := range item.policyRemovals {
+			removal := policyRemovalItem(item, &item.policyRemovals[i])
+			read(&removal, 0, 0)
 		}
 	}
-	if err := read(item); err != nil {
-		return nil, err
-	}
-	return paths, nil
+	read(item, startBody, startUpdate)
+	return paths
 }

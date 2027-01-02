@@ -35,10 +35,54 @@ import (
 	"github.com/ze-software/ze/internal/component/bgp/wireu"
 	"github.com/ze-software/ze/internal/core/bgp/attribute"
 	"github.com/ze-software/ze/internal/core/bgp/msgtype"
+	"github.com/ze-software/ze/internal/core/bgp/nlri"
+	"github.com/ze-software/ze/internal/core/bgp/nlri/nlrisplit"
 	"github.com/ze-software/ze/internal/core/bgp/nlri/nlrisyntax"
 	"github.com/ze-software/ze/internal/core/bgp/nlri/nlritype"
 	"github.com/ze-software/ze/internal/core/family"
 )
+
+type typedNLRIKeyCheck struct {
+	session  *Session
+	keyFn    nlrisplit.PrefixKeyFunc
+	withdraw bool
+	addPath  bool
+	badRoute []byte
+	badErr   error
+}
+
+type typedNLRIUnparseableDetail struct {
+	attr     []byte
+	family   family.Family
+	routeHex string
+	reason   string
+}
+
+func (c *typedNLRIKeyCheck) visit(entry []byte) bool {
+	raw := entry
+	if c.addPath {
+		if len(raw) < 4 {
+			c.badRoute = entry
+			c.badErr = nlri.ErrPathIDTruncated
+			return false
+		}
+		raw = raw[4:]
+	}
+	if _, err := c.keyFn(raw, c.session.typedNLRIKeyScratch[:], c.withdraw); err != nil {
+		c.badRoute = raw
+		c.badErr = err
+		return false
+	}
+	return true
+}
+
+func (s *Session) typedNLRIKeyVisitor() func([]byte) bool {
+	if s.typedNLRIKeyVisit == nil {
+		s.typedNLRIKeyCheck.session = s
+		s.typedNLRIKeyVisit = s.typedNLRIKeyCheck.visit
+	}
+	return s.typedNLRIKeyVisit
+}
 
 // mpNLRIEdit is one MP attribute's replacement NLRI section.
 type mpNLRIEdit struct {
@@ -134,20 +178,22 @@ func (s *Session) applyTypedNLRIDiscard(
 	addPathFor func(afi uint16, safi uint8) bool,
 	withdrawAll bool,
 	validation *rfc7606Validation,
-) (out *wireu.WireUpdate, outAttrs []byte, outcome typedNLRIOutcome, withdrawBodies [][]byte, unparseable []byte) {
+) (out *wireu.WireUpdate, outAttrs []byte, outcome typedNLRIOutcome, withdrawBodies [][]byte, unparseable typedNLRIUnparseableDetail) {
 	// Stamps the routes this UPDATE files in the hold (typedNLRIRelayEdit).
 	s.typedNLRIUpdate++
 	edits := make([]mpNLRIEdit, 0, 2)
-	edits, ok := s.typedNLRIEdit(edits, uint8(attribute.AttrMPReachNLRI), mpReach, pathAttrs, attrs, addPathFor, withdrawAll)
+	edits, ok, detail := s.typedNLRIEditDetail(edits, uint8(attribute.AttrMPReachNLRI), mpReach, pathAttrs, attrs, addPathFor, withdrawAll)
 	if !ok {
-		return wu, pathAttrs, typedNLRIUnparseable, nil, mpAttributeAsReceived(pathAttrs, attribute.AttrMPReachNLRI)
+		detail.attr = mpAttributeAsReceived(pathAttrs, attribute.AttrMPReachNLRI)
+		return wu, pathAttrs, typedNLRIUnparseable, nil, detail
 	}
-	edits, ok = s.typedNLRIEdit(edits, uint8(attribute.AttrMPUnreachNLRI), mpUnreach, pathAttrs, attrs, addPathFor, withdrawAll)
+	edits, ok, detail = s.typedNLRIEditDetail(edits, uint8(attribute.AttrMPUnreachNLRI), mpUnreach, pathAttrs, attrs, addPathFor, withdrawAll)
 	if !ok {
-		return wu, pathAttrs, typedNLRIUnparseable, nil, mpAttributeAsReceived(pathAttrs, attribute.AttrMPUnreachNLRI)
+		detail.attr = mpAttributeAsReceived(pathAttrs, attribute.AttrMPUnreachNLRI)
+		return wu, pathAttrs, typedNLRIUnparseable, nil, detail
 	}
 	if len(edits) == 0 {
-		return wu, pathAttrs, typedNLRIKept, nil, nil
+		return wu, pathAttrs, typedNLRIKept, nil, typedNLRIUnparseableDetail{}
 	}
 
 	for _, edit := range edits {
@@ -175,14 +221,22 @@ func (s *Session) applyTypedNLRIDiscard(
 		newAttrs, withdrawBodies, err = s.typedNLRIPlaceWithdrawals(wu.Payload(), pathAttrs, newAttrs, withdrawBodies,
 			reach.afi, reach.safi, append(reach.withdrawn, reach.replaced...), addPathFor)
 		if err != nil {
-			return wu, pathAttrs, typedNLRIUnparseable, nil, mpAttributeAsReceived(pathAttrs, attribute.AttrMPReachNLRI)
+			return wu, pathAttrs, typedNLRIUnparseable, nil, typedNLRIUnparseableDetail{
+				attr:   mpAttributeAsReceived(pathAttrs, attribute.AttrMPReachNLRI),
+				family: family.Family{AFI: family.AFI(reach.afi), SAFI: family.SAFI(reach.safi)},
+				reason: err.Error(),
+			}
 		}
 	}
 	if unreach, found := findEdit(edits, uint8(attribute.AttrMPUnreachNLRI)); found {
 		newAttrs, withdrawBodies, err = s.typedNLRIPlaceWithdrawals(wu.Payload(), pathAttrs, newAttrs, withdrawBodies,
 			unreach.afi, unreach.safi, unreach.replaced, addPathFor)
 		if err != nil {
-			return wu, pathAttrs, typedNLRIUnparseable, nil, mpAttributeAsReceived(pathAttrs, attribute.AttrMPUnreachNLRI)
+			return wu, pathAttrs, typedNLRIUnparseable, nil, typedNLRIUnparseableDetail{
+				attr:   mpAttributeAsReceived(pathAttrs, attribute.AttrMPUnreachNLRI),
+				family: family.Family{AFI: family.AFI(unreach.afi), SAFI: family.SAFI(unreach.safi)},
+				reason: err.Error(),
+			}
 		}
 	}
 	oldCtxID := wu.SourceCtxID()
@@ -197,7 +251,7 @@ func (s *Session) applyTypedNLRIDiscard(
 	}
 	// Keep pathAttrs a subslice of the body the caller now holds, so the
 	// attribute-discard branch's in-place rewrite still shows through.
-	return rebuilt, newBody[attrsOffset : attrsOffset+len(newAttrs)], outcome, withdrawBodies, nil
+	return rebuilt, newBody[attrsOffset : attrsOffset+len(newAttrs)], outcome, withdrawBodies, typedNLRIUnparseableDetail{}
 }
 
 // mpAttributeAsReceived returns the whole MP attribute of code in pathAttrs, flags, type
@@ -291,6 +345,8 @@ func typedNLRIUpdateAttrs(pathAttrs []byte, result *message.RFC7606ValidationRes
 // section unchanged on a framing error would therefore
 // have handed a peer a one-byte way to bypass the Section 5.4 MUST: append one
 // truncated NLRI and the split fails, so no route in the attribute is judged.
+//
+//nolint:unparam // preserves typedNLRIEditDetail signature so RFC-tagged test callers stay unchanged
 func (s *Session) typedNLRIEdit(
 	edits []mpNLRIEdit,
 	code uint8,
@@ -300,8 +356,21 @@ func (s *Session) typedNLRIEdit(
 	addPathFor func(afi uint16, safi uint8) bool,
 	withdrawAll bool,
 ) ([]mpNLRIEdit, bool) {
+	out, ok, _ := s.typedNLRIEditDetail(edits, code, loc, pathAttrs, attrs, addPathFor, withdrawAll)
+	return out, ok
+}
+
+func (s *Session) typedNLRIEditDetail(
+	edits []mpNLRIEdit,
+	code uint8,
+	loc message.MPNLRILocation,
+	pathAttrs []byte,
+	attrs *nlritype.UpdateAttrs,
+	addPathFor func(afi uint16, safi uint8) bool,
+	withdrawAll bool,
+) ([]mpNLRIEdit, bool, typedNLRIUnparseableDetail) {
 	if !loc.Present {
-		return edits, true
+		return edits, true, typedNLRIUnparseableDetail{}
 	}
 	fam := family.Family{AFI: family.AFI(loc.AFI), SAFI: family.SAFI(loc.SAFI)}
 	// One registry read, not two: the answer is carried into Retain rather than looked up
@@ -310,131 +379,200 @@ func (s *Session) typedNLRIEdit(
 	// A family's registered syntax rule (nlrisyntax) rules on the SYNTAX of an individual
 	// NLRI where Section 5.4 rules on its TYPE. Both remove the NLRI and keep the UPDATE,
 	// so one pass applies both and one rewrite carries them. A family with neither ruling
-	// leaves before the attribute is located.
+	// and no keyable prefix key leaves before the attribute is located.
 	syntax, syntaxRuled := nlrisyntax.Get(fam)
 	if syntax.Retain == nil {
 		syntaxRuled = false
 	}
-	if recognize == nil && check == nil && !syntaxRuled {
-		return edits, true
+	announce := code == uint8(attribute.AttrMPReachNLRI)
+	keyFn := nlrisplit.RegisteredReceiveKey(fam)
+	var split nlrisplit.Splitter
+	if keyFn != nil {
+		if announce {
+			split = nlrisplit.Get(fam)
+		} else {
+			split = nlrisplit.GetWithdraw(fam)
+		}
+	}
+	hasRuling := recognize != nil || check != nil || syntaxRuled
+	if !hasRuling && (keyFn == nil || split == nil) {
+		return edits, true, typedNLRIUnparseableDetail{}
 	}
 
 	_, _, value, found := attribute.AttrFind(pathAttrs, attribute.AttributeCode(code))
+	// refuse-by-default: guards Session.applyTypedNLRIDiscard -- an absent MP attribute leaves no NLRI section to edit or reject
 	if !found {
-		return edits, true
+		return edits, true, typedNLRIUnparseableDetail{}
 	}
 	start, ok := message.MPNLRIStart(code, value)
+	// refuse-by-default: guards Session.applyTypedNLRIDiscard -- an unframed MP header was already ruled treat-as-withdraw upstream and leaves no NLRI section here
 	if !ok {
-		return edits, true
+		return edits, true, typedNLRIUnparseableDetail{}
 	}
 
 	addPath := addPathFor != nil && addPathFor(loc.AFI, loc.SAFI)
-	announce := code == uint8(attribute.AttrMPReachNLRI)
-	if announce {
-		if attrs != nil {
-			// RFC 4760 Section 3: AFI(2) + SAFI(1) + NextHopLen(1) + NextHop(n).
-			const mpReachNextHopOffset = 4
-			if len(value) >= mpReachNextHopOffset {
-				nhLen := int(value[3])
-				if mpReachNextHopOffset+nhLen <= len(value) {
-					attrs.SetMPReachNextHop(value[mpReachNextHopOffset : mpReachNextHopOffset+nhLen])
+	kept := value[start:]
+	dropped := 0
+	malformed := 0
+	var retained nlritype.Retained
+	var withdrawn []byte
+	var replaced []byte
+	relayDropped, relayChanged := 0, false
+
+	if hasRuling {
+		if announce {
+			if attrs != nil {
+				// RFC 4760 Section 3: AFI(2) + SAFI(1) + NextHopLen(1) + NextHop(n).
+				const mpReachNextHopOffset = 4
+				if len(value) >= mpReachNextHopOffset {
+					nhLen := int(value[3])
+					if mpReachNextHopOffset+nhLen <= len(value) {
+						attrs.SetMPReachNextHop(value[mpReachNextHopOffset : mpReachNextHopOffset+nhLen])
+					}
 				}
 			}
 		}
-	}
-	retained, err := nlritype.RetainUpdate(recognize, check, attrs, fam, value[start:], addPath, announce, s.typedNLRIKeyScratch[:])
-	kept, dropped := retained.Kept, retained.Discarded
-	if err != nil {
-		sessionLogger().Warn("RFC 7606 Section 5.3: MP NLRI framing overruns the attribute",
-			"code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()),
-			"peer", s.settings.Address, "family", fam, "attr", code, "error", err)
-		return edits, false
-	}
-	if dropped > 0 {
-		// RFC 7606 Section 6: name what was dropped, so an operator can trace a route
-		// that stopped arriving back to the type ze does not implement.
-		//
-		// Debug, not Info. A peer decides how often this fires: one line per UPDATE it
-		// sends carrying a type ze does not implement, on the receive goroutine, with the
-		// slog argument boxing that costs. Section 6 asks for a debugging facility, and
-		// that is what this is; the record an operator is owed for a route that stopped
-		// arriving comes from rfc7606Diagnostics, which enforceRFC7606 still calls on
-		// every non-None action.
-		//
-		// The louder levels in this package are kept for outcomes a peer cannot repeat
-		// cheaply: each Warn here fires once per session-resetting UPDATE, and the session
-		// then goes down.
-		sessionLogger().Debug("RFC 7606 Section 5.4: discarded routes with unrecognized NLRI types",
-			"peer", s.settings.Address, "family", fam, "attr", code, "discarded", dropped)
-	}
-
-	// The family's registered syntax rule runs on the survivors of the Section 5.4 filter,
-	// so the two rulings compose in one direction only. RFC 9552 Section 8.2.2 (BGP-LS) and
-	// RFC 9830 Section 5 (SR Policy) remove a malformed NLRI the walk can skip past; RFC 7432
-	// Section 7 and RFC 9136 Section 3.1 (EVPN) remove none and report a wrong route length
-	// unwalkable.
-	//
-	// A framing failure here means the same thing it means above, and takes the same route:
-	// the boundaries between NLRIs are unknowable, so no removal decision is possible, and
-	// the caller reaches the session reset on a false return.
-	malformed := 0
-	if syntaxRuled {
-		var framed bool
-		kept, malformed, framed = syntax.Retain(kept, addPath)
-		if !framed {
-			sessionLogger().Warn("NLRI syntax rule: an MP NLRI overruns the attribute or has a length that its format does not allow",
+		var err error
+		retained, err = nlritype.RetainUpdate(recognize, check, attrs, fam, value[start:], addPath, announce, s.typedNLRIKeyScratch[:])
+		kept, dropped = retained.Kept, retained.Discarded
+		if err != nil {
+			sessionLogger().Warn("RFC 7606 Section 5.3: MP NLRI framing overruns the attribute",
 				"code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()),
-				"peer", s.settings.Address, "family", fam, "attr", code, "rule", syntax.Citation)
-			return edits, false
+				"peer", s.settings.Address, "family", fam, "attr", code, "error", err)
+			return edits, false, typedNLRIUnparseableDetail{
+				family:   fam,
+				routeHex: hex.EncodeToString(value[start:]),
+				reason:   err.Error(),
+			}
 		}
-	}
-	if malformed > 0 {
-		// RFC 9552 Section 8.2.2: "An implementation SHOULD log a message for any errors
-		// found during syntax validation for further analysis." Debug for the reason the
-		// Section 5.4 line above gives: a peer decides how often it fires.
-		sessionLogger().Debug(syntax.RemovedMessage,
-			"peer", s.settings.Address, "family", fam, "attr", code, "discarded", malformed)
+		if dropped > 0 {
+			// RFC 7606 Section 6: name what was dropped, so an operator can trace a route
+			// that stopped arriving back to the type ze does not implement.
+			//
+			// Debug, not Info. A peer decides how often this fires: one line per UPDATE it
+			// sends carrying a type ze does not implement, on the receive goroutine, with the
+			// slog argument boxing that costs. Section 6 asks for a debugging facility, and
+			// that is what this is; the record an operator is owed for a route that stopped
+			// arriving comes from rfc7606Diagnostics, which enforceRFC7606 still calls on
+			// every non-None action.
+			//
+			// The louder levels in this package are kept for outcomes a peer cannot repeat
+			// cheaply: each Warn here fires once per session-resetting UPDATE, and the session
+			// then goes down.
+			sessionLogger().Debug("RFC 7606 Section 5.4: discarded routes with unrecognized NLRI types",
+				"peer", s.settings.Address, "family", fam, "attr", code, "discarded", dropped)
+		}
+
+		// The family's registered syntax rule runs on the survivors of the Section 5.4 filter,
+		// so the two rulings compose in one direction only. RFC 9552 Section 8.2.2 (BGP-LS) and
+		// RFC 9830 Section 5 (SR Policy) remove a malformed NLRI the walk can skip past; RFC 7432
+		// Section 7 and RFC 9136 Section 3.1 (EVPN) remove none and report a wrong route length
+		// unwalkable.
+		//
+		// A framing failure here means the same thing it means above, and takes the same route:
+		// the boundaries between NLRIs are unknowable, so no removal decision is possible, and
+		// the caller reaches the session reset on a false return.
+		if syntaxRuled {
+			var framed bool
+			kept, malformed, framed = syntax.Retain(kept, addPath)
+			if !framed {
+				sessionLogger().Warn("NLRI syntax rule: an MP NLRI overruns the attribute or has a length that its format does not allow",
+					"code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()),
+					"peer", s.settings.Address, "family", fam, "attr", code, "rule", syntax.Citation)
+				return edits, false, typedNLRIUnparseableDetail{
+					family:   fam,
+					routeHex: hex.EncodeToString(kept),
+					reason:   syntax.Citation,
+				}
+			}
+		}
+		if malformed > 0 {
+			// RFC 9552 Section 8.2.2: "An implementation SHOULD log a message for any errors
+			// found during syntax validation for further analysis." Debug for the reason the
+			// Section 5.4 line above gives: a peer decides how often it fires.
+			sessionLogger().Debug(syntax.RemovedMessage,
+				"peer", s.settings.Address, "family", fam, "attr", code, "discarded", malformed)
+		}
+
+		if retained.WithdrawnCount+retained.UnkeyableCount > 0 {
+			s.logTypedNLRIMalformed(fam, code, retained)
+		}
+
+		// A family whose recognizer judges the body holds each route's last well-formed
+		// generation, and every withdrawal it relays names a held route by those bytes.
+		withdrawn = retained.Withdrawn
+		if recognize != nil && nlritype.JudgesBody(fam) {
+			relay, holdErr := s.typedNLRIRelayEdit(fam, recognize, kept, withdrawn, addPath, announce, withdrawAll)
+			if holdErr != nil {
+				sessionLogger().Warn("RFC 7606 Section 5.3: typed NLRI section cannot be walked",
+					"code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()),
+					"peer", s.settings.Address, "family", fam, "attr", code, "error", holdErr)
+				return edits, false, typedNLRIUnparseableDetail{
+					family:   fam,
+					routeHex: hex.EncodeToString(kept),
+					reason:   holdErr.Error(),
+				}
+			}
+			relayDropped, relayChanged, replaced = relay.dropped, relay.changed, relay.replaced
+			if announce {
+				withdrawn = relay.nlri
+			} else {
+				kept = relay.nlri
+			}
+			if relayDropped > 0 {
+				// Debug, for the reason the Section 5.4 line above gives.
+				sessionLogger().Debug("RFC 7606 Section 2: withdrawn NLRIs naming no held route not relayed",
+					"peer", s.settings.Address, "family", fam, "attr", code, "dropped", relayDropped)
+			}
+		}
 	}
 
-	if retained.WithdrawnCount+retained.UnkeyableCount > 0 {
-		s.logTypedNLRIMalformed(fam, code, retained)
-	}
-
-	// A family whose recognizer judges the body holds each route's last well-formed
-	// generation, and every withdrawal it relays names a held route by those bytes.
-	withdrawn := retained.Withdrawn
-	var replaced []byte
-	relayDropped, relayChanged := 0, false
-	if recognize != nil && nlritype.JudgesBody(fam) {
-		relay, holdErr := s.typedNLRIRelayEdit(fam, recognize, kept, withdrawn, addPath, announce, withdrawAll)
-		if holdErr != nil {
-			sessionLogger().Warn("RFC 7606 Section 5.3: typed NLRI section cannot be walked",
-				"code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()),
-				"peer", s.settings.Address, "family", fam, "attr", code, "error", holdErr)
-			return edits, false
-		}
-		relayDropped, relayChanged, replaced = relay.dropped, relay.changed, relay.replaced
-		if announce {
-			withdrawn = relay.nlri
-		} else {
-			kept = relay.nlri
-		}
-		if relayDropped > 0 {
-			// Debug, for the reason the Section 5.4 line above gives.
-			sessionLogger().Debug("RFC 7606 Section 2: withdrawn NLRIs naming no held route not relayed",
-				"peer", s.settings.Address, "family", fam, "attr", code, "dropped", relayDropped)
+	// Post-RetainUpdate keyability check across every keyable family: any
+	// remaining NLRI that fails its registered key function cannot be stored
+	// or withdrawn safely downstream and must reset the session at ingress
+	// (RFC 7606 Sections 5.3 and 3(j)). Zero heap allocations for conforming
+	// UPDATEs via pre-bound typedNLRIKeyVisit and typedNLRIKeyScratch.
+	if keyFn != nil && split != nil {
+		if offending, err := s.validateNLRIKeys(keyFn, split, kept, addPath, !announce); err != nil {
+			return edits, false, typedNLRIUnparseableDetail{
+				family:   fam,
+				routeHex: hex.EncodeToString(offending),
+				reason:   err.Error(),
+			}
 		}
 	}
 
 	if dropped+malformed+retained.WithdrawnCount == 0 && !relayChanged {
-		return edits, true
+		return edits, true, typedNLRIUnparseableDetail{}
 	}
 	return append(edits, mpNLRIEdit{
 		code: code, afi: loc.AFI, safi: loc.SAFI,
 		malformedDiscard:    malformed > 0 || retained.UnkeyableCount > 0,
 		malformedWithdrawal: retained.WithdrawnCount > 0,
 		nlri:                kept, dropped: dropped + malformed + relayDropped, withdrawn: withdrawn, replaced: replaced,
-	}), true
+	}), true, typedNLRIUnparseableDetail{}
+}
+
+// validateNLRIKeys runs the session's zero-allocation key-ability walk over
+// kept NLRIs and returns the offending route octets and error on the first failure.
+func (s *Session) validateNLRIKeys(keyFn nlrisplit.PrefixKeyFunc, split nlrisplit.Splitter, kept []byte, addPath, withdraw bool) ([]byte, error) {
+	s.typedNLRIKeyCheck.keyFn = keyFn
+	s.typedNLRIKeyCheck.withdraw = withdraw
+	s.typedNLRIKeyCheck.addPath = addPath
+	s.typedNLRIKeyCheck.badRoute = nil
+	s.typedNLRIKeyCheck.badErr = nil
+	_, splitErr := split(kept, addPath, s.typedNLRIKeyVisitor())
+	if s.typedNLRIKeyCheck.badErr != nil {
+		offending := kept
+		if len(s.typedNLRIKeyCheck.badRoute) > 0 {
+			offending = s.typedNLRIKeyCheck.badRoute
+		}
+		return offending, s.typedNLRIKeyCheck.badErr
+	}
+	if splitErr != nil {
+		return kept, splitErr
+	}
+	return nil, nil
 }
 
 // typedNLRIRelayEdit applies the held-generation rule to one MP attribute of a

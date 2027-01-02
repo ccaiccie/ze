@@ -138,7 +138,13 @@ func (s *Session) writeSelectedItems(work *selectedWrite, items []fwdItem) error
 		if err == nil {
 			continue
 		}
-		if !isRouteScopedSendError(err) {
+		if s.writeFailed != nil {
+			return err
+		}
+		if s.writerRetired.Load() {
+			return err
+		}
+		if !isSelectedPermanentRefusalError(err) {
 			return err
 		}
 		discardPendingAIGPSince(s, pendingBefore)
@@ -159,8 +165,7 @@ func refusedSelection(peer *Peer, work *selectedWrite) rpc.SelectedRouteResult {
 		} else {
 			peer.recordOriginFailure(work.refused, 1)
 		}
-		routesLogger().Warn("selected route not sent, and any earlier version of it withdrawn",
-			"code", codeDoctorBGPRouteNotSent, "peer", peer.addrString, "family", work.route.Family, "error", work.refused)
+		peer.reportSelectedRefusal(work.route, cause, work.refused)
 	}
 	return rpc.SelectedRouteResult{Family: work.route.Family, KeyNLRI: work.route.KeyNLRI,
 		Revision: work.route.Revision, CurrentRevision: work.route.Revision, Outcome: rpc.SelectedRefused, Refusal: cause}
@@ -168,14 +173,16 @@ func refusedSelection(peer *Peer, work *selectedWrite) rpc.SelectedRouteResult {
 
 func selectedRefusalCause(err error) rpc.SelectedRefusal {
 	switch {
+	case errors.Is(err, errRouteKeyMalformed), errors.Is(err, errRelayFamily):
+		return rpc.SelectedRefusalKey
 	case errors.Is(err, errExportRewriteUnbuilt): // It wraps errBuildRejected, and size is not its cause.
 		return rpc.SelectedRefusalBuild
-	case errors.Is(err, errAnnounceTooLarge), errors.Is(err, errBuildRejected), errors.Is(err, message.ErrNLRITooLarge),
-		errors.Is(err, message.ErrMPOverheadTooLarge), errors.Is(err, message.ErrAttributesTooLarge):
+	case errors.Is(err, errAnnounceTooLarge), errors.Is(err, errRelayTooLarge), errors.Is(err, errBuildRejected),
+		errors.Is(err, message.ErrNLRITooLarge), errors.Is(err, message.ErrMPOverheadTooLarge), errors.Is(err, message.ErrAttributesTooLarge):
 		return rpc.SelectedRefusalSize
 	case errors.Is(err, ErrNextHopUnset), errors.Is(err, ErrNextHopIncompatible), errors.Is(err, ErrNextHopSelfNoLocal),
 		errors.Is(err, ErrNextHopLinkLocalOnly), errors.Is(err, errNextHopPeerOwn), errors.Is(err, errAnnounceNextHopUnencodable),
-		errors.Is(err, message.ErrUnicastNextHopUnusable), errors.Is(err, attribute.ErrUnencodableNextHop):
+		errors.Is(err, errRelayNextHopLen), errors.Is(err, message.ErrUnicastNextHopUnusable), errors.Is(err, attribute.ErrUnencodableNextHop):
 		return rpc.SelectedRefusalNextHop
 	}
 	return rpc.SelectedRefusalBuild

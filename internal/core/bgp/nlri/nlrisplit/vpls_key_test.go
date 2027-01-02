@@ -31,12 +31,6 @@ func TestVPLSKeyIgnoresBlockSizeAndLabel(t *testing.T) {
 		assert.Equal(t, key, other)
 		assert.Equal(t, before, changed)
 	}
-	// The existing typed parser accepts extensions beyond the fixed fields.
-	extended := append(bytes.Clone(base), 0xab, 0xcd)
-	binary.BigEndian.PutUint16(extended[:2], uint16(len(extended)-2))
-	other, err := keyVPLS(extended, nil, false)
-	require.NoError(t, err)
-	assert.Equal(t, key, other, "native length is not part of the route key")
 }
 
 func TestVPLSKeyDistinguishesRDVEAndOffset(t *testing.T) {
@@ -64,6 +58,19 @@ func TestVPLSKeyRejectsTruncation(t *testing.T) {
 			require.ErrorIs(t, err, errPrefixKey)
 		}
 	}
-	_, err := keyVPLS(append(raw, 0), nil, false)
+	_, err := keyVPLS(append(bytes.Clone(raw), 0), nil, false)
+	require.ErrorIs(t, err, errPrefixKey)
+
+	// RFC 4761 Section 3.2.2 fixes VPLS NLRI payload length at 17 octets; > 17
+	// octets (even with a matching two-octet header) must be rejected.
+	extended := append(bytes.Clone(raw), 0xab, 0xcd)
+	binary.BigEndian.PutUint16(extended[:2], uint16(len(extended)-2))
+	_, err = keyVPLS(extended, nil, false)
+	require.ErrorIs(t, err, errPrefixKey)
+
+	// Exact 18 octets (one octet over 17) with matching header must be rejected.
+	eighteen := append(bytes.Clone(raw), 0xab)
+	binary.BigEndian.PutUint16(eighteen[:2], uint16(len(eighteen)-2))
+	_, err = keyVPLS(eighteen, nil, false)
 	require.ErrorIs(t, err, errPrefixKey)
 }

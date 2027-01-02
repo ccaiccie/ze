@@ -900,6 +900,23 @@ var scenarioOperations = map[string][]operation{
 		{kind: opWaitAbsent, peer: peerGoBGP, command: []string{cmdGoBGP, gobgpGlobal, gobgpRIB, "-a", gobgpFamilyIPv4MUP}, absent: []string{"10.0.0.1/32"}, proof: []string{"10.0.0.2/32"}, timeout: 30 * time.Second},
 		{kind: opGoBGPSession, argument: zeLabAddress},
 	},
+	// RFC 7606 Section 5.3 / RFC 9136 Section 3.1: the raw injector sends
+	// control IPv4 10.10.0.0/24 first (observed on GoBGP), then an EVPN Type 5
+	// route with outer Length 34 and inner IP Prefix Length 33. Ze resets ONLY
+	// the injector with NOTIFICATION 3/9, records peer/family/action/route-hex
+	// in `show system bad-packets`, emits `RFC 7606 session-reset` in logs,
+	// never leaks EVPN to GoBGP, and keeps GoBGP Established with 0 drops.
+	"bgp-nlri-malformed-key-reset-gobgp": {
+		{kind: opGoBGPSession, argument: zeLabAddress},
+		{kind: opExec, peer: peerGoBGP, command: []string{cmdGoBGP, gobgpGlobal, gobgpRIB, gobgpAdd, peerPrefixFence, "-a", gobgpFamilyIPv4, gobgpNextHop, gobgpLabAddress}},
+		{kind: opGoBGPRoute, argument: injectPrefixFirst, timeout: 90 * time.Second},
+		{kind: opWaitContains, peer: "ze", command: zeCommand("show system bad-packets"), contains: []string{srv6IneligibleInjectorAddress, "l2vpn/evpn", "session-reset", malformedEVPNKeyRouteHex}, timeout: 120 * time.Second},
+		{kind: opWaitLogContains, peer: "ze", contains: []string{"RFC 7606 session-reset", malformedEVPNKeyRouteHex}, timeout: 30 * time.Second},
+		{kind: opWaitJSONFields, peer: "ze", command: zeCommand("show bgp peer | limit ip " + srv6IneligibleInjectorAddress), fields: map[string]string{zeFieldConnectionsDropped: "1"}, timeout: 30 * time.Second},
+		{kind: opRequireAbsent, peer: peerGoBGP, command: []string{cmdGoBGP, gobgpGlobal, gobgpRIB, "-a", gobgpFamilyEVPN, "-j"}, absent: []string{"10.1.2.0", "05220000"}, proof: []string{"["}},
+		{kind: opGoBGPSession, argument: zeLabAddress},
+		{kind: opRequireJSONFields, peer: "ze", command: zeCommand("show bgp peer | limit ip " + gobgpLabAddress), fields: map[string]string{zeFieldConnectionsEstablished: "1", zeFieldConnectionsDropped: "0"}},
+	},
 	// RFC 9234 Section 3.1, judged by FRR as Ze's Provider. Ze's own control
 	// route proves the session carries Ze's routes, and Ze's RIB counting the
 	// injected route proves it reached Ze, so its absence at FRR is the

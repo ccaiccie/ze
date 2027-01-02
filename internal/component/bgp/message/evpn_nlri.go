@@ -47,8 +47,9 @@ func validEVPNNLRILengths(nlris []byte, addPath bool) bool {
 //	4 Ethernet Segment      RD 8, ESI 10, IP 1+A                               23, 35
 //	5 IP Prefix             RD 8, ESI 10, Tag 4, prefix 1+A, gateway A, label 3  34, 58
 //
-// It judges the length alone. An address length octet inside the route that
-// disagrees with it is not read here.
+// It judges the outer Length octet alone; inner prefix, MAC, and IP address
+// length consistency is enforced post-RetainUpdate in reactor.typedNLRIEdit via
+// nlrisplit.RegisteredReceiveKey.
 func validEVPNRouteLength(routeType byte, length int) bool {
 	switch routeType {
 	case 1:

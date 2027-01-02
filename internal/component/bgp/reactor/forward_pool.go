@@ -557,9 +557,16 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 				// routes that it withdraws or replaces at this client, so the end of
 				// its source does not drop those.
 				if err := session.writeEndedWithdrawals(item); err != nil {
-					reportForwardWorkerWriteFailure(session, peer, item.originated, err)
-					failRecoveryWrites(items, session, err)
-					return
+					if session.writePathEnded(peer) {
+						reportForwardWorkerWriteFailure(session, peer, item.originated, err)
+						failRecoveryWrites(items, session, err)
+						return
+					}
+					fwdLogger().Warn("ended source withdrawal skipped non-session error",
+						"code", codeDoctorBGPForwardSuppressed,
+						"peer", peer.addrString,
+						"err", err,
+					)
 				}
 				continue
 			}
@@ -601,9 +608,19 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 					err = session.writeEndedWithdrawals(item)
 				}
 				if err != nil {
-					flushAcceptedBatchBeforeError(session, peer, pendingBeforeRemoval)
-					failRecoveryWrites(items, session, err)
-					return
+					if session.writePathEnded(peer) {
+						flushAcceptedBatchBeforeError(session, peer, pendingBeforeRemoval)
+						failRecoveryWrites(items, session, err)
+						return
+					}
+					discardPendingAIGPSince(session, pendingBeforeRemoval)
+					session.clearItemFacts()
+					if withdrawErr := session.isolateFailedItem(peer, item, 0, 0, true, err); withdrawErr != nil {
+						flushAcceptedBatchBeforeError(session, peer, pendingBeforeRemoval)
+						failRecoveryWrites(items, session, withdrawErr)
+						return
+					}
+					continue
 				}
 			}
 			if ended {
@@ -629,8 +646,14 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 					}
 				}
 				if err != nil {
-					reportForwardWorkerWriteFailure(session, peer, item.originated, err)
+					if session.writePathEnded(peer) {
+						reportForwardWorkerWriteFailure(session, peer, item.originated, err)
+						flushAcceptedBatchBeforeError(session, peer, pendingBefore)
+						failRecoveryWrites(items, session, err)
+						return
+					}
 					if item.originated && isRouteScopedSendError(err) {
+						reportForwardWorkerWriteFailure(session, peer, item.originated, err)
 						discardPendingAIGPSince(session, pendingBefore)
 						var lost int
 						for _, unsent := range item.rawBodies[index:] {
@@ -639,7 +662,7 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 						peer.recordOriginRefusal(err, lost, routeWriteFailed)
 						if withdrawErr := session.withdrawRefusedBodies(item, item.rawBodies[index:], newest); withdrawErr != nil {
 							reportForwardWorkerWriteFailure(session, peer, item.originated, withdrawErr)
-							if !isRouteScopedSendError(withdrawErr) {
+							if session.writePathEnded(peer) {
 								flushAcceptedBatchBeforeError(session, peer, pendingBefore)
 								failRecoveryWrites(items, session, withdrawErr)
 								return
@@ -647,9 +670,14 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 						}
 						break
 					}
-					flushAcceptedBatchBeforeError(session, peer, pendingBefore)
-					failRecoveryWrites(items, session, err)
-					return
+					discardPendingAIGPSince(session, pendingBefore)
+					session.clearItemFacts()
+					if withdrawErr := session.isolateFailedItem(peer, item, index, 0, false, err); withdrawErr != nil {
+						flushAcceptedBatchBeforeError(session, peer, pendingBefore)
+						failRecoveryWrites(items, session, withdrawErr)
+						return
+					}
+					break
 				}
 				item.writeBody++
 			}
@@ -667,8 +695,14 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 							break
 						}
 					}
-					reportForwardWorkerWriteFailure(session, peer, item.originated, err)
+					if session.writePathEnded(peer) {
+						reportForwardWorkerWriteFailure(session, peer, item.originated, err)
+						flushAcceptedBatchBeforeError(session, peer, pendingBefore)
+						failRecoveryWrites(items, session, err)
+						return
+					}
 					if item.originated && isRouteScopedSendError(err) {
+						reportForwardWorkerWriteFailure(session, peer, item.originated, err)
 						discardPendingAIGPSince(session, pendingBefore)
 						var lost int
 						left := make([][]byte, 0, len(item.updates)-index)
@@ -680,7 +714,7 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 						peer.recordOriginRefusal(err, lost, routeWriteFailed)
 						if withdrawErr := session.withdrawRefusedBodies(item, left, newest); withdrawErr != nil {
 							reportForwardWorkerWriteFailure(session, peer, item.originated, withdrawErr)
-							if !isRouteScopedSendError(withdrawErr) {
+							if session.writePathEnded(peer) {
 								flushAcceptedBatchBeforeError(session, peer, pendingBefore)
 								failRecoveryWrites(items, session, withdrawErr)
 								return
@@ -690,9 +724,14 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 						// or the flush of bytes already accepted in the batch.
 						break
 					}
-					flushAcceptedBatchBeforeError(session, peer, pendingBefore)
-					failRecoveryWrites(items, session, err)
-					return
+					discardPendingAIGPSince(session, pendingBefore)
+					session.clearItemFacts()
+					if withdrawErr := session.isolateFailedItem(peer, item, len(item.rawBodies), index, false, err); withdrawErr != nil {
+						flushAcceptedBatchBeforeError(session, peer, pendingBefore)
+						failRecoveryWrites(items, session, withdrawErr)
+						return
+					}
+					break
 				}
 				item.writeBody++
 			}
@@ -714,6 +753,89 @@ func fwdBatchHandler(key fwdKey, items []fwdItem) {
 			recovery.settle()
 		}
 	}
+}
+
+// writePathEnded reports whether this destination session's write path itself
+// has ended or retired, as opposed to an item-scoped admission refusal.
+// Caller MUST hold s.writeMu.
+func (s *Session) writePathEnded(peer *Peer) bool {
+	if s == nil {
+		return true
+	}
+	if s.writeFailed != nil {
+		return true
+	}
+	if s.writerRetired.Load() {
+		return true
+	}
+	if s.tearingDown.Load() {
+		return true
+	}
+	if peer != nil {
+		if peer.stopping.Load() {
+			return true
+		}
+		peer.mu.RLock()
+		current := peer.session == s
+		peer.mu.RUnlock()
+		if !current {
+			return true
+		}
+	}
+	s.mu.RLock()
+	state := s.fsm.State()
+	conn := s.conn
+	s.mu.RUnlock()
+	if state != fsm.StateEstablished {
+		return true
+	}
+	return conn == nil
+}
+
+// isolateFailedItem accounts and logs an item-scoped failure without stopping
+// healthy sibling items in the batch, and withdraws previously advertised keyable
+// routes from the failing forwarded source when no other source owns them.
+// Returns non-nil only if writing those owed withdrawals ended the write path.
+// Caller MUST hold s.writeMu.
+func (s *Session) isolateFailedItem(peer *Peer, item *fwdItem, startBody, startUpdate int, includeRemovals bool, err error) error {
+	ctx := item.forwardRefusalContext()
+	count, fam := itemRefusalUnitsAndFamily(ctx, item, startBody, startUpdate, includeRemovals)
+	if item.originated {
+		peer.recordOriginRefusal(err, count, routeWriteFailed)
+		fwdLogger().Warn("originated item refused by forward worker",
+			"code", codeDoctorBGPRouteNotSent,
+			"peer", peer.addrString,
+			"family", fam,
+			"count", count,
+			"err", err,
+		)
+	} else {
+		sourceAddr := item.sourcePeerStr
+		if sourceAddr == "" && item.receivedPeer != nil {
+			sourceAddr = item.receivedPeer.addrString
+		}
+		if sourceAddr == "" {
+			sourceAddr = "unknown"
+		}
+		peer.recordForwardWorkerRefusal(sourceAddr, fam, count, err)
+	}
+	if item.authority != adjOutForwarded {
+		return nil
+	}
+	if item.receivedPeer == nil {
+		return nil
+	}
+	if withdrawErr := s.writeForwardedOwedWithdrawals(item, startBody, startUpdate, includeRemovals); withdrawErr != nil {
+		if s.writePathEnded(peer) {
+			return withdrawErr
+		}
+		fwdLogger().Warn("forward worker owed withdrawal skipped",
+			"code", codeDoctorBGPForwardSuppressed,
+			"peer", peer.addrString,
+			"err", withdrawErr,
+		)
+	}
+	return nil
 }
 
 // clearItemFacts drops what the worker told the writer about the item it wrote, so

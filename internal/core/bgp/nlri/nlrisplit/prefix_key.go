@@ -52,6 +52,37 @@ type compatibilityFraming struct {
 // withdrawal. RouteCIDR answers only for these.
 var cidrKeys = make(map[family.Family]PrefixKeyFunc)
 
+// receiveKeys holds the families whose surviving wire NLRIs require a
+// post-RetainUpdate keyability check on receive in reactor.typedNLRIEdit.
+// Plain unicast and multicast families (IPv4/IPv6 unicast and multicast) are
+// omitted because message.ValidateUpdateRFC7606Peer already checks their
+// RFC 7606 Section 5.3 framing and prefix lengths before typedNLRIEdit runs.
+var receiveKeys = make(map[family.Family]PrefixKeyFunc)
+
+// RegisteredReceiveKey returns the explicit PrefixKeyFunc required on session
+// receive for fam, or nil for opaque families and plain unicast/multicast
+// families whose Section 5.3 framing is already validated by message.
+func RegisteredReceiveKey(fam family.Family) PrefixKeyFunc {
+	mu.RLock()
+	defer mu.RUnlock()
+	return receiveKeys[fam]
+}
+
+// SnapshotReceiveKeysForTest empties the receive key-check registry for the
+// duration of one non-parallel test and returns a restore function for
+// t.Cleanup.
+func SnapshotReceiveKeysForTest() func() {
+	mu.Lock()
+	saved := receiveKeys
+	receiveKeys = make(map[family.Family]PrefixKeyFunc)
+	mu.Unlock()
+	return func() {
+		mu.Lock()
+		receiveKeys = saved
+		mu.Unlock()
+	}
+}
+
 // GetPrefixKey returns the registered route identity operation. The default
 // preserves the whole NLRI for families whose wire fields all identify a route.
 func GetPrefixKey(fam family.Family) PrefixKeyFunc {
@@ -141,15 +172,42 @@ func keyCIDR(raw, scratch []byte, _ bool) ([]byte, error) {
 	return scratch[:len(raw)], nil
 }
 
-// keyLabeled removes the label stack for announcements and the single
-// compatibility field for withdrawals. RFC 8277 Section 2.4 requires receivers
-// to ignore the compatibility value, not just recognize 0x800000.
-func keyLabeled(raw, scratch []byte, withdraw bool) ([]byte, error) {
-	if len(raw) < 4 || len(raw) != 1+(int(raw[0])+7)/8 || len(scratch) < len(raw) {
+const (
+	ipv4PrefixBitsMax = 32
+	ipv6PrefixBitsMax = 128
+)
+
+// keyLabeled4 removes the label stack (or Compatibility field on withdrawal)
+// and enforces IPv4 prefix bounds (<= 32 bits).
+func keyLabeled4(raw, scratch []byte, withdraw bool) ([]byte, error) {
+	return keyLabeledBounded(raw, scratch, withdraw, ipv4PrefixBitsMax)
+}
+
+// keyLabeled6 removes the label stack (or Compatibility field on withdrawal)
+// and enforces IPv6 prefix bounds (<= 128 bits).
+func keyLabeled6(raw, scratch []byte, withdraw bool) ([]byte, error) {
+	return keyLabeledBounded(raw, scratch, withdraw, ipv6PrefixBitsMax)
+}
+
+// keyLabeledBounded removes the label stack for announcements and the single
+// compatibility field for withdrawals, rejecting trailing prefix lengths above
+// maxBits. RFC 8277 Section 2.4 requires receivers to ignore the compatibility
+// value, not just recognize 0x800000.
+func keyLabeledBounded(raw, scratch []byte, withdraw bool, maxBits int) ([]byte, error) {
+	if len(raw) < 4 {
+		return nil, errPrefixKey
+	}
+	if len(raw) != 1+(int(raw[0])+7)/8 {
+		return nil, errPrefixKey
+	}
+	if len(scratch) < len(raw) {
 		return nil, errPrefixKey
 	}
 	bits, prefix, ok := LabeledPrefix(raw, withdraw)
 	if !ok {
+		return nil, errPrefixKey
+	}
+	if bits > maxBits {
 		return nil, errPrefixKey
 	}
 	scratch[0] = byte(bits)
@@ -214,8 +272,16 @@ func labelFieldEnd(raw []byte, withdraw bool) (off, bits int, ok bool) {
 // field: the 8-octet Route Distinguisher (RFC 4364 Section 4.3.4).
 const vpnKeyBitsMin = 64
 
-func keyVPN(raw, scratch []byte, withdraw bool) ([]byte, error) {
-	key, err := keyLabeled(raw, scratch, withdraw)
+func keyVPN4(raw, scratch []byte, withdraw bool) ([]byte, error) {
+	return keyVPNBounded(raw, scratch, withdraw, ipv4PrefixBitsMax)
+}
+
+func keyVPN6(raw, scratch []byte, withdraw bool) ([]byte, error) {
+	return keyVPNBounded(raw, scratch, withdraw, ipv6PrefixBitsMax)
+}
+
+func keyVPNBounded(raw, scratch []byte, withdraw bool, maxPrefixBits int) ([]byte, error) {
+	key, err := keyLabeledBounded(raw, scratch, withdraw, vpnKeyBitsMin+maxPrefixBits)
 	if err != nil {
 		return nil, err
 	}

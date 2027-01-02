@@ -4033,26 +4033,31 @@ the writer's `current-revision`.
 |---------|---------|
 | `1` written | The writer sent an announcement. |
 | `2` suppressed | The writer retired previous selected output after excluding the announcement. |
-| `3` absent | The writer completed the requested retirement, or refused an unkeyable route before installing any output (`SelectedRefusalKey` `4` is also permitted on `SelectedRouteAbsent`). |
+| `3` absent | The writer completed the requested retirement (`SelectedAbsent`). |
 | `4` stale revision | The writer refused the requested revision. The RIB still owes reconciliation. |
 | `5` unchanged | A selected origin or received route retained identical eligible output at the requested revision. The writer sent no duplicate announcement, and no sent event follows. |
 | `6` held back | A standing direct route held the prefix slot, so the writer left the direct route in place until it is withdrawn (`rpc.SelectedHeldBack`). |
-| `7` refused | Ze cannot send this route to this peer. The writer withdrew the version the peer held, and `refusal` says why (`rpc.SelectedRefused`). |
+| `7` refused | Ze cannot send or retire this route on this peer. For an announcement, the writer withdrew any held version; for a `SelectedRouteAbsent` request, `SelectedRefusalKey` (`4`) reports an unkeyable route before installation (`rpc.SelectedRefused`). |
 | `8` retry | A transient non-transport refusal stopped this route's write without failing sibling items (`rpc.SelectedRetry`). The caller keeps the key pending for a later attempt. |
 
-Outcomes `5`, `6`, `7` and `8` require a matching current revision. A refresh or
-an absence cannot complete as unchanged; an absence cannot complete as held back
-or as refused (except `SelectedRefusalKey` `4` paired with `SelectedRouteAbsent`
-`3`). Incomplete, unknown and mismatched receipts fail validation.
+Outcomes `5`, `6`, `7` and `8` require a non-zero `current-revision` matching
+`revision` (`selectedResultRevision`; `selectedRouteWidestResult` budgets frame
+sizes with `SelectedRefused` and `SelectedRefusalKey`). A refresh or an absence
+cannot complete as unchanged; an absence (`SelectedRouteAbsent`) cannot
+complete as held back or as refused unless `refusal` is `4`
+(`SelectedRefusalKey`); and `SelectedRetry` (`8`) is permitted for both
+announcements and absences. Incomplete, unknown and mismatched receipts fail
+validation.
 
-The numeric `refusal` of a result says why outcome `7` (or outcome `3` with cause
-`4`) was given: `1` the route does not fit in a message to this peer, `2` it has
-no next hop this peer can use, `3` its UPDATE could not be built, `4` the route
-has no valid key for its address family (`rpc.SelectedRefusalKey`). Outcome `7`
-without a known cause, outcome `3` with a cause other than `0` or `4`, and a
-cause beside any other outcome fail validation. The same route would be refused
-again, so the caller does not send it again until the route changes.
-<!-- source: pkg/plugin/rpc/selected.go -- SelectedRouteOutcome, SelectedHeldBack, SelectedRefused, SelectedRetry, SelectedRefusal, SelectedRefusalKey, SelectRoutesOutput.Validate -->
+The numeric `refusal` of a result accompanies outcome `7` (`SelectedRefused`)
+and says why it was given: `1` the route does not fit in a message to this
+peer, `2` it has no next hop this peer can use, `3` its UPDATE could not be
+built, `4` the route has no valid key for its address family
+(`rpc.SelectedRefusalKey`). Outcome `7` without a known cause, and a `refusal`
+cause beside any other outcome (including `SelectedAbsent` `3`), fail
+validation. The same route would be refused again, so the caller does not send
+it again until the route changes.
+<!-- source: pkg/plugin/rpc/selected.go -- SelectedRouteOutcome, SelectedHeldBack, SelectedRefused, SelectedRetry, SelectedRefusal, SelectedRefusalKey, SelectRoutesOutput.Validate, selectedResultRevision, selectedRouteWidestResult -->
 <!-- source: internal/core/ipc/yang/ze-plugin-engine.yang -- select-routes outcome 1..8, refusal 1..4 -->
 <!-- test: pkg/plugin/rpc/selected_refusal_test.go TestSelectedRefusalValidation -->
 

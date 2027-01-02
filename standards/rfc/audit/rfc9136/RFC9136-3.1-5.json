@@ -1,17 +1,26 @@
 {
-  "note": "(a) forbidden: accepting an IP Prefix Length above 128; (b) TestEVPNType5PrefixLengthTooLong/ipv6 require.ErrorIs(err, ErrEVPNInvalidPrefix) on length 129 goes red if parseEVPNType5 accepts it; positive TestEVPNType5IPv6 decodes 64. The send side cannot exceed 128 (netip.Prefix). The ipv4 subtest's tag (33 > 32) proves the non-normative 'can be set to a value between 0 and 32' sentence, not this MUST NOT: a misplaced tag, listed as a finding.",
+  "code": {
+    "internal/component/bgp/plugins/nlri/evpn/types.go::EVPNType5.WriteTo": "ee4826bb8b6b4ef5",
+    "internal/component/bgp/plugins/nlri/evpn/types.go::parseEVPNType5": "078ab02914cc8a1d",
+    "internal/component/bgp/reactor/session_validation_nlritype.go::Session.typedNLRIEditDetail": "769597b03dd24726",
+    "internal/component/bgp/reactor/session_validation_nlritype.go::Session.validateNLRIKeys": "f24134a9d439ee22",
+    "internal/core/bgp/nlri/nlrisplit/evpn_key.go::keyEVPN": "ade04122ba36331c"
+  },
+  "note": "Independent re-judgement 2027-01-02 of the working tree by reading (no test run). RFC 9136 Section 3.1: \"The IP prefix length can be set to a value between 0 and 32 (bits) for IPv4 and between 0 and 128 for IPv6, and it specifies the number of bits in the prefix. The value MUST NOT be greater than 128.\" Producing code: parseEVPNType5 (internal/component/bgp/plugins/nlri/evpn/types.go) rejects ipLen > 32 (34-octet IPv4) and ipLen > 128 (58-octet IPv6) with ErrEVPNInvalidPrefix; EVPNType5.WriteTo writes netip.Prefix.Bits() so sent routes cannot exceed 32/128; on live BGP ingress, reactor.Session.typedNLRIEditDetail -> validateNLRIKeys -> nlrisplit.RegisteredReceiveKey (keyEVPN in internal/core/bgp/nlri/nlrisplit/evpn_key.go) rejects prefixBits > addressLen*8 with errPrefixKey, triggering RFC 7606 Section 5.3 / 3(j) session reset with RFC 4760 NOTIFICATION 3/9. Tagged tests read: TestEVPNType5IPv4 (positive, decodes /24), TestEVPNType5IPv6 (positive, decodes /64), TestEVPNType5PrefixLengthTooLong (negative, asserts ErrEVPNInvalidPrefix on IPv4 /33 and IPv6 /129), and newly promoted test/plugin/bgp-malformed-key-isolates-peers.ci (negative, live ze start receives isolated IPv4 RT-5 length 34 with ipLen 33 from paris, asserts exact NOTIFICATION 3/9 carrying the MP_REACH_NLRI attribute, show system bad-packets recording peer/l2vpn/evpn/session-reset/route-hex, and sibling nantes remaining Established with 0 drops and never receiving the bad route). Limit: the live .ci test and ipv4 unit subtest exercise 33 > 32 (IPv4 0..32 clause); > 128 is proven on ParseEVPN by TestEVPNType5PrefixLengthTooLong/ipv6 (129) and on keyEVPN by untagged TestKeyEVPNMalformed.",
   "requirement_sha": "2e49d3e847576fd8",
   "tests": {
     "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5IPv4": "9064f27b3962feb7",
     "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5IPv6": "9064f27b3962feb7",
     "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5PrefixLengthTooLong": "9064f27b3962feb7",
-    "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5PrefixLengthTooLong#2": "9064f27b3962feb7"
+    "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5PrefixLengthTooLong#2": "9064f27b3962feb7",
+    "test/plugin/bgp-malformed-key-isolates-peers.ci": "09bac84de9c38342"
   },
   "units": {
     "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5IPv4": "12e198bea112ad09",
     "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5IPv6": "60cbb0884ac0e457",
     "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5PrefixLengthTooLong": "eee3027d638d1be7",
-    "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5PrefixLengthTooLong#2": "eee3027d638d1be7"
+    "internal/component/bgp/plugins/nlri/evpn/types_test.go::TestEVPNType5PrefixLengthTooLong#2": "eee3027d638d1be7",
+    "test/plugin/bgp-malformed-key-isolates-peers.ci": "09bac84de9c38342"
   },
   "verdict": "enforced"
 }

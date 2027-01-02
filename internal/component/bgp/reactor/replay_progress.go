@@ -177,6 +177,9 @@ func (p *Peer) noteSelected(sender plugin.Sender, session uint64, route *rpc.Sel
 	if outcome == rpc.SelectedStaleRevision {
 		return
 	}
+	if outcome == rpc.SelectedRetry {
+		return
+	}
 	if route.Route == nil {
 		return
 	}

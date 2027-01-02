@@ -7,6 +7,7 @@ import (
 
 	"github.com/ze-software/ze/internal/core/diagnostic"
 	"github.com/ze-software/ze/internal/core/report"
+	"github.com/ze-software/ze/internal/core/textbuf"
 )
 
 const codeForwardWriteRefused = "doctor-bgp-forward-write-refused"
@@ -71,4 +72,25 @@ func reportForwardWriteRefusal(peer *Peer, operation string, cause error) {
 		"BGP forwarding could not "+operation+" for the destination peer.", fix, time.Second) {
 		fwdLogger().Warn("forward worker refused a batch", "code", codeForwardWriteRefused, "peer", subject, "operation", operation, "err", cause, "fix", fix)
 	}
+}
+
+func reportForwardSuppressedPair(source, destination, fam string, count uint64, cause error) {
+	subject := source + " -> " + destination
+	fix := peerShowFix(destination)
+	var msg textbuf.Buffer
+	msg.Str("BGP forward worker suppressed ").Uint(count).Str(" route(s) from ").Str(source).Str(" to ").Str(destination)
+	if fam != "" {
+		msg.Str(" (").Str(fam).Byte(')')
+	}
+	msg.Byte('.')
+	report.RaiseWarningFix(reportSourceBGP, codeDoctorBGPForwardSuppressed, subject, report.FitMessage(msg.String()), fix)
+	fwdLogger().Warn("forward worker suppressed route item",
+		"code", codeDoctorBGPForwardSuppressed,
+		"source", source,
+		"peer", destination,
+		"family", fam,
+		"count", count,
+		"err", cause,
+		"fix", fix,
+	)
 }

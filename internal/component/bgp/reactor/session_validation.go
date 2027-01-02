@@ -139,7 +139,7 @@ func (s *Session) applyRFC7606(wu *wireu.WireUpdate, validation *rfc7606Validati
 	if result.Action != message.RFC7606ActionSessionReset {
 		attrs := typedNLRIUpdateAttrs(pathAttrs, result, s.settings.Address)
 		var outcome typedNLRIOutcome
-		var unparseable []byte
+		var unparseable typedNLRIUnparseableDetail
 		wu, pathAttrs, outcome, validation.typedWithdrawBodies, unparseable = s.applyTypedNLRIDiscard(
 			wu, pathAttrs, offset, &attrs, result.MPReachNLRI, result.MPUnreachNLRI, addPathFor,
 			result.Action == message.RFC7606ActionTreatAsWithdraw, validation)
@@ -153,9 +153,17 @@ func (s *Session) applyRFC7606(wu *wireu.WireUpdate, validation *rfc7606Validati
 			// the validator already reaches for an IPv4 or IPv6 unicast MP NLRI; typed
 			// families reach it here because their framing walk is the family's splitter.
 			// The NOTIFICATION is the validator's too: RFC 4760 Section 7.
-			return s.rfc7606ResetNotification(receivedWU,
-				"RFC 7606 Section 5.3: an MP NLRI overruns the attribute or has a length that its format does not allow; Section 3(j) requires session reset",
-				message.MPAttributeErrorNotification(unparseable), "")
+			description := "RFC 7606 Section 5.3: an MP NLRI overruns the attribute or has a length that its format does not allow; Section 3(j) requires session reset"
+			if unparseable.reason != "" {
+				description = "RFC 7606 Section 5.3: " + unparseable.reason + "; Section 3(j) requires session reset"
+			}
+			familyName := ""
+			if unparseable.family != (family.Family{}) {
+				familyName = unparseable.family.String()
+			}
+			return s.rfc7606ResetNotificationWithRoute(receivedWU,
+				description,
+				message.MPAttributeErrorNotification(unparseable.attr), "", familyName, unparseable.routeHex)
 		case typedNLRIEmptied:
 			validation.onlyTypedDiscard = true
 			// Section 5.4 discarded every route the UPDATE carried. What is left encodes no
@@ -759,7 +767,13 @@ func (s *Session) rfc7606LateAttributeError(wu *wireu.WireUpdate, validation *rf
 // recordBadUpdate records an offending received UPDATE payload in the bounded
 // bad-packet ring on cold RFC 7606 error paths.
 func (s *Session) recordBadUpdate(action, reason string, raw []byte) {
-	badpacket.Record("bgp", s.settings.Address.String(), "UPDATE", action, reason, raw)
+	s.recordBadUpdateWithRoute(action, reason, "", "", raw)
+}
+
+func (s *Session) recordBadUpdateWithRoute(action, reason, familyName, routeHex string, raw []byte) {
+	badpacket.RecordWithRouteInInstance(
+		s.settings.NetworkInstance, "bgp", s.settings.Address.String(),
+		"UPDATE", action, reason, familyName, routeHex, raw)
 }
 
 // rfc7606SessionReset performs the session-reset action: NOTIFICATION, FSM event, close.
@@ -780,11 +794,27 @@ func (s *Session) rfc7606SessionReset(wu *wireu.WireUpdate, description, wireHex
 }
 
 func (s *Session) rfc7606ResetNotification(wu *wireu.WireUpdate, description string, notification *message.Notification, wireHex string) (*wireu.WireUpdate, message.RFC7606Action, error) {
-	sessionLogger().Warn("RFC 7606 session-reset", "code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()), "description", description)
+	return s.rfc7606ResetNotificationWithRoute(wu, description, notification, wireHex, "", "")
+}
+
+func (s *Session) rfc7606ResetNotificationWithRoute(
+	wu *wireu.WireUpdate, description string, notification *message.Notification, wireHex, familyName, routeHex string,
+) (*wireu.WireUpdate, message.RFC7606Action, error) {
+	if familyName != "" || routeHex != "" {
+		sessionLogger().Warn("RFC 7606 session-reset",
+			"code", codeDoctorBGPMalformedFromPeer,
+			"fix", peerShowFix(s.settings.Address.String()),
+			"peer", s.settings.Address,
+			"family", familyName,
+			"reason", description,
+			"route-hex", routeHex)
+	} else {
+		sessionLogger().Warn("RFC 7606 session-reset", "code", codeDoctorBGPMalformedFromPeer, "fix", peerShowFix(s.settings.Address.String()), "description", description)
+	}
 	// RFC 7606 Section 6. A session reset is the most damaging outcome and the one an
 	// operator most needs to diagnose, so it carries the same detail as the other two.
 	s.rfc7606DiagnosticsWithWire("session-reset", wu, 0, description, wireHex)
-	s.recordBadUpdate("session-reset", description, wu.Payload())
+	s.recordBadUpdateWithRoute("session-reset", description, familyName, routeHex, wu.Payload())
 
 	s.mu.RLock()
 	conn := s.conn

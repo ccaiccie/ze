@@ -1009,6 +1009,11 @@ type Session struct {
 	// (typedNLRIEdit) hands nlritype.Retain, so deciding whether a malformed NLRI
 	// can be withdrawn allocates nothing. Only the receive path reads it.
 	typedNLRIKeyScratch [nlrisplit.PrefixKeyScratchSize]byte
+	// typedNLRIKeyCheck and typedNLRIKeyVisit validate every surviving NLRI in
+	// keyable families via nlrisplit.RegisteredReceiveKey with zero per-UPDATE
+	// allocations. Only the receive path reads them.
+	typedNLRIKeyCheck typedNLRIKeyCheck
+	typedNLRIKeyVisit func([]byte) bool
 
 	// typedNLRIHeld is the Peer's hold of the last well-formed generation of each
 	// route key of a family whose recognizer judges the NLRI body

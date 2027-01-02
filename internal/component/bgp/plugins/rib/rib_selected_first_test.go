@@ -475,3 +475,95 @@ func TestRefreshBeforeMarkerDoesNotHoldReady(t *testing.T) {
 	require.NoError(t, d.barrier(ctx, peer))
 	require.Empty(t, order)
 }
+
+// TestSelectRoutesClassificationAndFastEOR verifies AC-9 and AC-10 on the
+// bgp-rib dispatcher: SelectedRetry keeps the prefix unsettled while letting
+// later routes proceed, and SelectedRefused(SelectedRefusalKey) settles the
+// blocking key and fires the session-ready EOR promptly without hitting the
+// 150-second stall timer.
+func TestSelectRoutesClassificationAndFastEOR(t *testing.T) {
+	ctx := selectedDispatchContext(t)
+	peer := netip.MustParseAddr("192.0.2.106")
+	firstRetry := loneFirstRoute(1, 0x2510)
+	firstWritten := loneFirstRoute(2, 0x2510)
+	later := selectedDispatchRoute(9, 0x2520)
+
+	var d *selectedDispatch
+	var attempts atomic.Int32
+	retriedFirst := make(chan struct{})
+	var retriedOnce sync.Once
+	var allowRefusal atomic.Bool
+	laterSent := make(chan struct{}, 1)
+	readyAt := make(chan struct{}, 1)
+
+	d, err := newSelectedDispatch(ctx, func(_ context.Context, input rpc.SelectRoutesInput) (*rpc.SelectRoutesOutput, error) {
+		if batchNames(input, &later) {
+			select {
+			case laterSent <- struct{}{}:
+			default:
+			}
+			return selectedDispatchAnswer(input, rpc.SelectedWritten), nil
+		}
+		output := selectedDispatchAnswer(input, rpc.SelectedWritten)
+		for i := range output.Results {
+			if bytes.Equal(output.Results[i].KeyNLRI, firstRetry.keyNLRI) {
+				attempts.Add(1)
+				if allowRefusal.Load() {
+					output.Results[i].Outcome = rpc.SelectedRefused
+					output.Results[i].Refusal = rpc.SelectedRefusalKey
+				} else {
+					output.Results[i].Outcome = rpc.SelectedRetry
+					output.Results[i].CurrentRevision = output.Results[i].Revision
+					retriedOnce.Do(func() { close(retriedFirst) })
+				}
+			}
+		}
+		return output, nil
+	}, func(context.Context, string, uint64) error {
+		select {
+		case readyAt <- struct{}{}:
+		default:
+		}
+		return nil
+	}, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, d.stop(ctx)) })
+
+	require.NoError(t, d.publish(&firstRetry))
+	require.NoError(t, d.publish(&firstWritten))
+	require.NoError(t, d.destinationUp(peer, 1201))
+
+	// Wait for attempt 1 (SelectedRetry): firstRetry stays unsettled in first/pending
+	// while later routes proceed via sendBesideFailing before EOR fires.
+	selectedDispatchAwait(t, ctx, retriedFirst)
+	require.NoError(t, d.publish(&later))
+	selectedDispatchAwait(t, ctx, laterSent)
+
+	d.mu.Lock()
+	dest := d.destinations[selectedDestinationID{peer: peer, session: 1201}]
+	require.NotNil(t, dest)
+	_, stillFirst := dest.first[firstRetry.key]
+	_, stillPending := dest.pending[firstRetry.key]
+	readyBefore := dest.ready
+	d.mu.Unlock()
+	require.True(t, stillFirst, "SelectedRetry must keep first key pending")
+	require.True(t, stillPending, "SelectedRetry must keep key in pending")
+	require.False(t, readyBefore, "EOR must wait while first key is SelectedRetry")
+
+	// Allow retry attempts to settle with SelectedRefused(SelectedRefusalKey); EOR must fire immediately.
+	allowRefusal.Store(true)
+	selectedDispatchAwait(t, ctx, readyAt)
+	require.NoError(t, d.barrier(ctx, peer))
+
+	d.mu.Lock()
+	ready := dest.ready
+	remainingFirst := len(dest.first)
+	remainingPending := len(dest.pending)
+	failure := dest.failure
+	d.mu.Unlock()
+	require.True(t, ready, "session-ready EOR must fire promptly after SelectedRefusalKey settles first")
+	require.Zero(t, remainingFirst)
+	require.Zero(t, remainingPending)
+	require.NoError(t, failure)
+	require.GreaterOrEqual(t, attempts.Load(), int32(2), "firstRetry must be retried after SelectedRetry")
+}

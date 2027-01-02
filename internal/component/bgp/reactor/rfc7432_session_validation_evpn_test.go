@@ -66,6 +66,30 @@ func TestEVPNIngressAcceptsOnlyTheLengthsOfEachRouteType(t *testing.T) {
 		t.Run(fmt.Sprintf("type %d", tc.routeType), func(t *testing.T) {
 			for length := range 61 {
 				route := append([]byte{tc.routeType, byte(length)}, make([]byte, length)...)
+				if slices.Contains(tc.lengths, length) {
+					switch tc.routeType {
+					case 2:
+						route[2+22] = 48
+						switch length {
+						case 37, 40:
+							route[2+29] = 32
+						case 49, 52:
+							route[2+29] = 128
+						}
+					case 3:
+						if length == 29 {
+							route[2+12] = 128
+						} else {
+							route[2+12] = 32
+						}
+					case 4:
+						if length == 35 {
+							route[2+18] = 128
+						} else {
+							route[2+18] = 32
+						}
+					}
+				}
 				for _, attrs := range [][]byte{mpReachAttrs(evpnFam, route), mpUnreachAttrs(evpnFam, route)} {
 					body := makeUpdateBody(nil, attrs, nil)
 					_, action, err := nlriTypeTestSession().enforceRFC7606(wireu.NewWireUpdate(body, 0))

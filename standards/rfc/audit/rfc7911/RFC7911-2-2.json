@@ -10,7 +10,7 @@
     "internal/component/bgp/reactor/forward_path_id.go::framed": "a1d4f87c13636d03",
     "internal/component/bgp/reactor/forward_path_id.go::fwdAnnouncedPaths": "8f95ae1aa03b0728",
     "internal/component/bgp/reactor/forward_path_id.go::fwdPatchPathIDs": "a8ecdfd7981c9f76",
-    "internal/component/bgp/reactor/forward_path_id.go::fwdPathKeyFor": "74d8449eb1ec246d",
+    "internal/component/bgp/reactor/forward_path_id.go::fwdPathKeyFor": "2a58b4c55eb70077",
     "internal/component/bgp/reactor/forward_path_id.go::fwdRegenerateRawPathIDs": "6678fa63ee80d1ef",
     "internal/component/bgp/reactor/forward_path_id.go::fwdReleaseSection": "ae4cd21992f90793",
     "internal/component/bgp/reactor/forward_path_id.go::generate": "2a47f5dfda2e4110",
@@ -44,7 +44,7 @@
     "internal/component/bgp/reactor/session_write.go::writeUpdateBody": "fa63600d494b4ec1",
     "internal/component/bgp/reactor/session_write.go::writeUpdateBodyWithOptions": "802c97de2e8f7369"
   },
-  "note": "Independent re-judgement 2026-12-31 of the working tree, by reading; no test was run. RFC 7911 Section 2: \"A BGP speaker that re-advertises a route MUST generate its own Path Identifier to be associated with the re-advertised route.\" The one changed producer, writeUpdateBodyWithOptions, only stores the message ID of a published UPDATE after the write (noteUpdatePublishedHeld); the identifiers are written before that, in buildFwdBody. The tagged units are unchanged: same-context, cross-context and MP rewrites, unframed sources, the boundary values, the full namespace, withdrawals, one wire test and one FRR scenario. A relayed received identifier turns them red.",
+  "note": "Independent re-judgement 2027-01-02 of the working tree, by reading (no test was run). RFC 7911 Section 2: \"A BGP speaker that re-advertises a route MUST generate its own Path Identifier to be associated with the re-advertised route.\" In internal/component/bgp/reactor/forward_path_id.go, fwdPathKeyFor now wraps key-generation and length-limit errors with errRouteKeyMalformed so callers can classify unkeyable NLRIs; local Path Identifier generation, lookup, stability, and release in generate, generatePath, lookupPath, mintLocked, releasePath, releaseSource, fwdPathIDMemo, fwdRegenerateRawPathIDs, fwdPatchPathIDs, buildFwdBody, and fwdReencodeNLRIs are unchanged for valid NLRIs. Tagged carriers read: TestForwardPathIDDiffersForTwoSourcePeers, TestForwardPathIDsDifferForCollidingSources, TestForwardPathIDMatchesAnnounceAndWithdraw, TestForwardPathIDWithdrawCarriesTheAnnouncedValue, TestForwardPathIDsFreedOnRelayedWithdraw, TestForwardPathIDSurvivesAttributeChange, TestForwardPathIDStableAcrossUpdates, TestForwardPathIDSeparatesNonAddPathSources, TestForwardPathIDBoundaryReceivedValues, TestForwardPathIDStableForEachDestination, TestForwardPathIDFiniteNamespace, TestForwardPathIDMPGeneration, TestForwardPathIDKeepsTheSourceOfARebuiltFrame, TestForwardPathIDKeptWhenOneUpdateWithdrawsAndAnnouncesIt, TestPathIDKeyFollowsWhatTheSourceFramed, checkAddPathReadvertiseCollision, and test/plugin/adj-rib-in-replay-addpath-source.ci. Relaying the source's identifier or minting a fresh identifier per UPDATE fails them.",
   "requirement_sha": "442640073668ac08",
   "tests": {
     "internal/component/bgp/reactor/rfc7911_forward_path_id_churn_test.go::TestForwardPathIDKeepsTheSourceOfARebuiltFrame": "cb6f525a8a8fc774",

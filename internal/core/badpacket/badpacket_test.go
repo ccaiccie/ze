@@ -3,6 +3,7 @@ package badpacket
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"sync"
 	"testing"
 )
@@ -176,6 +177,68 @@ func TestBadPacketRingBoundsAndFilter(t *testing.T) {
 		wg.Wait()
 		if got := Count(); got != 160 {
 			t.Fatalf("Count() = %d, want 160", got)
+		}
+	})
+
+	t.Run("RecordWithRouteInInstance JSON omitempty", func(t *testing.T) {
+		defaultRing.reset()
+		t.Cleanup(defaultRing.reset)
+
+		_ = Record("bgp", "192.0.2.1", "UPDATE", "treat-as-withdraw", "plain", []byte{0x01})
+		seq2 := RecordWithRouteInInstance("", "bgp", "192.0.2.2", "UPDATE", "session-reset", "bad evpn",
+			"l2vpn/evpn", "05220001", []byte{0x02, 0x03})
+		seq3 := RecordWithRouteInInstance("blue", "bgp", "192.0.2.3", "UPDATE", "session-reset", "bad vpn",
+			"ipv4/mpls-vpn", "50000641", []byte{0x04, 0x05})
+
+		if seq2 != 2 || seq3 != 3 {
+			t.Fatalf("sequences = [%d, %d], want [2, 3]", seq2, seq3)
+		}
+
+		snaps := Snapshot(0, "")
+		if len(snaps) != 3 {
+			t.Fatalf("len(snaps) = %d, want 3", len(snaps))
+		}
+
+		rawWithRouteVRF, err := json.Marshal(snaps[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var objVRF map[string]any
+		if err := json.Unmarshal(rawWithRouteVRF, &objVRF); err != nil {
+			t.Fatal(err)
+		}
+		if objVRF["family"] != "ipv4/mpls-vpn" || objVRF["route-hex"] != "50000641" || objVRF["network-instance"] != "blue" {
+			t.Fatalf("VRF record JSON = %v, want family=ipv4/mpls-vpn route-hex=50000641 network-instance=blue", objVRF)
+		}
+
+		rawWithRouteDefault, err := json.Marshal(snaps[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var objDefault map[string]any
+		if err := json.Unmarshal(rawWithRouteDefault, &objDefault); err != nil {
+			t.Fatal(err)
+		}
+		if objDefault["family"] != "l2vpn/evpn" || objDefault["route-hex"] != "05220001" {
+			t.Fatalf("default record JSON = %v, want family=l2vpn/evpn route-hex=05220001", objDefault)
+		}
+		if _, hasInst := objDefault["network-instance"]; hasInst {
+			t.Fatalf("default instance record should omit network-instance: %v", objDefault)
+		}
+
+		rawPlain, err := json.Marshal(snaps[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var objPlain map[string]any
+		if err := json.Unmarshal(rawPlain, &objPlain); err != nil {
+			t.Fatal(err)
+		}
+		if _, hasFam := objPlain["family"]; hasFam {
+			t.Fatalf("plain record should omit family: %v", objPlain)
+		}
+		if _, hasRoute := objPlain["route-hex"]; hasRoute {
+			t.Fatalf("plain record should omit route-hex: %v", objPlain)
 		}
 	})
 }

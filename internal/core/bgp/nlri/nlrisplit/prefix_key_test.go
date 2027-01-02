@@ -125,10 +125,10 @@ func TestWithdrawalWriterField(t *testing.T) {
 	rd := []byte{0, 0, 0xfd, 0xe8, 0, 0, 0, 1}
 	for _, fam := range withdrawalWriterFamilies {
 		var famRD []byte
-		key := keyLabeled
 		if fam.SAFI == family.SAFIVPN {
-			famRD, key = rd, keyVPN
+			famRD = rd
 		}
+		key := GetPrefixKey(fam)
 		writer := GetWithdrawalWriter(fam)
 		for _, addPath := range []bool{false, true} {
 			var ids [][]byte
@@ -291,6 +291,107 @@ func TestWithdrawalNLRIFromKey(t *testing.T) {
 		long := append([]byte{232}, make([]byte, 29)...)
 		if _, err := WithdrawalNLRIFromKey(fam, long, make([]byte, 64)); !errors.Is(err, errWithdrawalLength) {
 			t.Fatalf("%s: a 232-bit key answered %v, want the length refusal", fam, err)
+		}
+	}
+}
+
+// TestPrefixKeyStrictBounds verifies per-AFI prefix bit limits on labeled-unicast
+// and VPN keys and RegisteredReceiveKey non-nil vs nil answers across families.
+//
+// VALIDATES: AC-1, AC-2, AC-3, C-2 -- keyLabeled4 (<=32), keyLabeled6 (<=128),
+// keyVPN4 (64..96), keyVPN6 (64..192) accept boundary lengths and reject >max with
+// errPrefixKey, and RegisteredReceiveKey returns nil for MVPN, BGP-LS, and plain
+// unicast/multicast families.
+// PREVENTS: oversized trailing prefixes (>32b IPv4 / >128b IPv6) passing ingress
+// validation and failing downstream or leaking across families.
+func TestPrefixKeyStrictBounds(t *testing.T) {
+	t.Parallel()
+	rd := []byte{0x00, 0x00, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x08}
+	var scratch [PrefixKeyScratchSize]byte
+
+	labeled4 := family.Family{AFI: family.AFIIPv4, SAFI: family.SAFIMPLSLabel}
+	labeled6 := family.Family{AFI: family.AFIIPv6, SAFI: family.SAFIMPLSLabel}
+	vpn4 := family.Family{AFI: family.AFIIPv4, SAFI: family.SAFIVPN}
+	vpn6 := family.Family{AFI: family.AFIIPv6, SAFI: family.SAFIVPN}
+
+	for _, withdraw := range []bool{false, true} {
+		labels := 1
+		if withdraw {
+			labels = 0
+		}
+		// Labeled IPv4: 32 valid, 33 invalid.
+		if _, err := GetPrefixKey(labeled4)(labeledNLRI(nil, labels, 0x800000, nil, 32, []byte{10, 0, 0, 1}), scratch[:], withdraw); err != nil {
+			t.Fatalf("labeled4 /32 withdraw=%v: %v", withdraw, err)
+		}
+		if _, err := GetPrefixKey(labeled4)(labeledNLRI(nil, labels, 0x800000, nil, 33, []byte{10, 0, 0, 1, 0}), scratch[:], withdraw); !errors.Is(err, errPrefixKey) {
+			t.Fatalf("labeled4 /33 withdraw=%v: got %v, want errPrefixKey", withdraw, err)
+		}
+
+		// Labeled IPv6: 128 valid, 129 invalid.
+		if _, err := GetPrefixKey(labeled6)(labeledNLRI(nil, labels, 0x800000, nil, 128, make([]byte, 16)), scratch[:], withdraw); err != nil {
+			t.Fatalf("labeled6 /128 withdraw=%v: %v", withdraw, err)
+		}
+		if _, err := GetPrefixKey(labeled6)(labeledNLRI(nil, labels, 0x800000, nil, 129, make([]byte, 17)), scratch[:], withdraw); !errors.Is(err, errPrefixKey) {
+			t.Fatalf("labeled6 /129 withdraw=%v: got %v, want errPrefixKey", withdraw, err)
+		}
+
+		// VPNv4: 32 (key[0]=96=0x60) valid, 33 (key[0]=97=0x61) invalid, 56-bit (<64) invalid.
+		if k, err := GetPrefixKey(vpn4)(labeledNLRI(nil, labels, 0x800000, rd, 32, []byte{10, 0, 0, 1}), scratch[:], withdraw); err != nil || k[0] != 96 {
+			t.Fatalf("vpn4 /32 withdraw=%v: k=%x err=%v", withdraw, k, err)
+		}
+		if _, err := GetPrefixKey(vpn4)(labeledNLRI(nil, labels, 0x800000, rd, 33, []byte{10, 0, 0, 1, 0}), scratch[:], withdraw); !errors.Is(err, errPrefixKey) {
+			t.Fatalf("vpn4 /33 (key[0]=0x61) withdraw=%v: got %v, want errPrefixKey", withdraw, err)
+		}
+		if _, err := GetPrefixKey(vpn4)(labeledNLRI(nil, labels, 0x800000, rd[:7], 0, nil), scratch[:], withdraw); !errors.Is(err, errPrefixKey) {
+			t.Fatalf("vpn4 56-bit suffix withdraw=%v: got %v, want errPrefixKey", withdraw, err)
+		}
+
+		// VPNv6: 128 (key[0]=192=0xc0) valid, 129 (key[0]=193=0xc1) invalid.
+		if k, err := GetPrefixKey(vpn6)(labeledNLRI(nil, labels, 0x800000, rd, 128, make([]byte, 16)), scratch[:], withdraw); err != nil || k[0] != 192 {
+			t.Fatalf("vpn6 /128 withdraw=%v: k=%x err=%v", withdraw, k, err)
+		}
+		if _, err := GetPrefixKey(vpn6)(labeledNLRI(nil, labels, 0x800000, rd, 129, make([]byte, 17)), scratch[:], withdraw); !errors.Is(err, errPrefixKey) {
+			t.Fatalf("vpn6 /129 (key[0]=0xc1) withdraw=%v: got %v, want errPrefixKey", withdraw, err)
+		}
+	}
+
+	receiveKeyed := []family.Family{
+		{AFI: family.AFIL2VPN, SAFI: family.SAFIEVPN},
+		{AFI: family.AFIL2VPN, SAFI: family.SAFIVPLS},
+		labeled4,
+		labeled6,
+		vpn4,
+		vpn6,
+		{AFI: family.AFIIPv4, SAFI: family.SAFIMUP},
+		{AFI: family.AFIIPv4, SAFI: family.SAFIFlowSpec},
+		{AFI: family.AFIIPv4, SAFI: family.SAFIRTC},
+	}
+	for _, fam := range receiveKeyed {
+		if RegisteredReceiveKey(fam) == nil {
+			t.Errorf("RegisteredReceiveKey(%s) = nil, want non-nil", fam)
+		}
+	}
+
+	for _, fam := range []family.Family{
+		family.IPv4Unicast,
+		family.IPv6Unicast,
+		{AFI: family.AFIIPv4, SAFI: family.SAFIMulticast},
+		{AFI: family.AFIIPv6, SAFI: family.SAFIMulticast},
+	} {
+		if RegisteredReceiveKey(fam) != nil {
+			t.Errorf("RegisteredReceiveKey(%s) != nil, want nil (RFC 7606 Section 5.3 checked in message)", fam)
+		}
+	}
+
+	opaque := []family.Family{
+		{AFI: family.AFIIPv4, SAFI: family.SAFIMVPN},
+		{AFI: family.AFIIPv6, SAFI: family.SAFIMVPN},
+		{AFI: family.AFIBGPLS, SAFI: family.SAFIBGPLinkState},
+		{AFI: family.AFIBGPLS, SAFI: family.SAFIBGPLinkStateVPN},
+	}
+	for _, fam := range opaque {
+		if RegisteredReceiveKey(fam) != nil {
+			t.Errorf("RegisteredReceiveKey(%s) != nil, want nil for opaque family", fam)
 		}
 	}
 }

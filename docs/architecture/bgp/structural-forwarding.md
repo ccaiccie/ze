@@ -1915,9 +1915,20 @@ slot, cache retain, completion and write fence. Children add no destination
 count, and the parent's release returns every child manifest.
 Removal writes cannot create AIGP cost-withholding candidates. A group is
 excluded from route superseding and NLRI bucketing because equal surviving
-bytes can owe different source removals.
+bytes can owe different source removals. If a removal, raw body, or parsed
+update in a batch fails without ending the destination connection
+(`!session.writePathEnded(peer)`), `fwdBatchHandler` discards AIGP state from
+the failed item offset and calls `isolateFailedItem` so sibling items proceed,
+per-`(source, destination)` 1/s `doctor-bgp-forward-suppressed` refusal counts
+record the exact lost count (`recordForwardWorkerRefusal`, `reportForwardSuppressedPair`,
+while `reportForwardWriteRefusal(peer, "arm the write deadline", err)` keeps its
+destination subject), and `writeForwardedOwedWithdrawals` withdraws only keys
+still held for that source on that destination while skipping unkeyable NLRIs.
 <!-- source: internal/component/bgp/reactor/forward_policy_removal.go -- prepareFwdPolicyRemovals, writePolicyRemovals -->
-<!-- source: internal/component/bgp/reactor/forward_pool.go -- fwdItem, releaseItem, fwdBatchHandler -->
+<!-- source: internal/component/bgp/reactor/forward_pool.go -- fwdItem, releaseItem, fwdBatchHandler, writePathEnded, isolateFailedItem -->
+<!-- source: internal/component/bgp/reactor/ended_source_withdrawal.go -- writeForwardedOwedWithdrawals, endedPathsOf -->
+<!-- source: internal/component/bgp/reactor/doctor_refusals.go -- recordForwardWorkerRefusal -->
+<!-- source: internal/component/bgp/reactor/forward_path_origin_diagnostic.go -- reportForwardSuppressedPair, reportForwardWriteRefusal -->
 <!-- source: internal/component/bgp/reactor/forward_bucket.go -- fwdBucketMerge, recoveryPackShape -->
 
 Admission order is not a global wire-completion barrier. For a non-ADD-PATH

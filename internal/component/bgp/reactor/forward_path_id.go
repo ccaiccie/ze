@@ -5,6 +5,7 @@ package reactor
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -85,16 +86,19 @@ type fwdPathKey struct {
 	overflow string
 }
 
+// errRouteKeyMalformed marks an NLRI that cannot produce a route key for its address family.
+var errRouteKeyMalformed = errors.New("route has no valid key for its address family")
+
 // fwdPathKeyFor writes the key of one ingress path into out. raw includes native
 // NLRI framing but excludes ADD-PATH. The family removes non-key fields, such as
 // label stacks and FlowSpec length octets, before identity is assigned.
 func fwdPathKeyFor(out *fwdPathKey, fam family.Family, received uint32, raw []byte, withdraw bool, scratch []byte) error {
 	key, err := nlrisplit.GetPrefixKey(fam)(raw, scratch, withdraw)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errRouteKeyMalformed, err)
 	}
 	if len(key) > message.ExtMsgLen {
-		return fmt.Errorf("nlri key of %d octets exceeds the BGP message limit", len(key))
+		return fmt.Errorf("%w: nlri key of %d octets exceeds the BGP message limit", errRouteKeyMalformed, len(key))
 	}
 	*out = fwdPathKey{family: fam, received: received, length: uint16(len(key))}
 	if len(key) <= len(out.nlri) {

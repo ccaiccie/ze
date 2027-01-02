@@ -1,0 +1,241 @@
+# Test: a malformed-key EVPN Type 5 UPDATE from one peer (paris) resets ONLY
+# paris with NOTIFICATION 3/9 and records `peer`, `family`, `action`, and
+# `route-hex` in `show system bad-packets | json`, while sibling peers (lyon and
+# nantes) stay Established and exchange announcements and withdrawals without
+# ever receiving the malformed route.
+#
+# QUESTION: Can one BGP peer's malformed-key EVPN Type 5 UPDATE corrupt or drop
+# another peer's routes or withdrawals in a live daemon, or leave `show system
+# bad-packets` unable to name the peer, family, and offending route octets?
+# A unit test (TestSessionRefusesARouteThatHasNoKey, TestBGPBadRouteSocketToSocketProof)
+# cannot decide this end-to-end because it drives an in-process reactor loop
+# without live `ze start` daemon composition (`plugin/all/all_ze_bgp.go`), real
+# TCP sockets across `bgp-rs`, `bgp-adj-rib-in`, and `bgp-rib`, and SSH CLI
+# inspection via `ze-cmd:show-system-bad-packets`.
+#
+# RFC requirement: RFC7606-5.3-3 negative -- an EVPN Type 5 route whose inner IP
+#   prefix length is 33 (> 32 for IPv4) resets only the sending peer's session
+#   with NOTIFICATION 3/9 and isolates healthy sibling peers.
+# RFC requirement: RFC7606-6-1 positive -- `show system bad-packets | json`
+#   records `peer`, `family` ("l2vpn/evpn"), `action` ("session-reset"), and
+#   `route-hex` alongside the offending UPDATE wire frame.
+# RFC requirement: RFC9136-3.1-5 negative -- EVPN Type 5 IP Prefix Length 33 is
+#   rejected at ingress by `typedNLRIEdit` (`nlrisplit.RegisteredReceiveKey`) and
+#   never reaches sibling peers.
+#
+# Sequence:
+#   1. `nantes` (127.0.0.3, rs-client), `lyon` (127.0.0.2, rs-client), and `paris`
+#      (127.0.0.1, rs-client) establish with `ze start`.
+#   2. After `nantes` receives both End-of-RIB markers (`nantes.eor`), `lyon`
+#      announces `10.0.1.0/24` and `nantes` receives it (`nantes.got-1001`).
+#   3. `paris` wakes on `nantes.got-1001` and sends the malformed EVPN Type 5
+#      UPDATE (`05220000fc00000000080000000000000000000000000000210a01020000000000000641`,
+#      prefixlen 33), receives exact NOTIFICATION 3/9 carrying the MP_REACH_NLRI
+#      attribute, and disconnects.
+#   4. The foreground confirms `paris` dropped once, verifies `show system
+#      bad-packets | json compact` names `paris`, `l2vpn/evpn`, `session-reset`,
+#      and `route-hex`, and verifies `nantes` stayed Established with 0 drops.
+#   5. The foreground sends a trigger route `198.51.100.0/24` to `lyon`, waking
+#      `lyon` to announce `10.0.2.0/24` and withdraw `10.0.1.0/24`; `nantes`
+#      receives both in order (`nantes.done`), stays Established with 0 drops,
+#      and never receives `paris`'s malformed EVPN route.
+
+option=storage:value=disk
+option=timeout:value=90s
+option=env:var=ZE_CONFIG_DIR:value=.
+option=env:var=XDG_DATA_HOME:value=.
+option=env:var=ze.ssh.username:value=admin
+option=env:var=ze.ssh.password:value=testpass
+option=env:var=ze.ssh.port:value=$PORT2
+
+stdin=init-answers:terminator=EOF_INIT
+admin
+testpass
+127.0.0.1
+$PORT2
+EOF_INIT
+
+tmpfs=nantes-eor-marker:terminator=EOF_NANTES_EOR
+nantes received both initial End-of-RIB markers
+EOF_NANTES_EOR
+
+tmpfs=nantes-1001-marker:terminator=EOF_NANTES_1001
+nantes received 10.0.1.0/24 from lyon
+EOF_NANTES_1001
+
+tmpfs=nantes-done-marker:terminator=EOF_NANTES_DONE
+nantes received 10.0.2.0/24 announcement and 10.0.1.0/24 withdrawal
+EOF_NANTES_DONE
+
+# nantes (127.0.0.3, AS 65003, rs-client) receives both initial EoRs, 10.0.1.0/24,
+# 10.0.2.0/24, and withdrawal of 10.0.1.0/24, and rejects paris's malformed EVPN.
+stdin=nantes:terminator=EOF_NANTES
+option=tcp_connections:value=1
+option=asn:value=65003
+option=open:value=router-id:id=127.0.0.3
+option=linger:value=true
+expect=bgp:conn=1:seq=1:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00170200000000
+expect=bgp:conn=1:seq=2:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF001E0200000007900F0003001946
+action=rewrite:conn=1:seq=2:source=nantes-eor-marker:dest=nantes.eor
+expect=bgp:conn=1:seq=3:announced=180A0001
+action=rewrite:conn=1:seq=3:source=nantes-1001-marker:dest=nantes.got-1001
+expect=bgp:conn=1:seq=4:announced=180A0002
+expect=bgp:conn=1:seq=5:withdrawn=180A0001
+action=rewrite:conn=1:seq=5:source=nantes-done-marker:dest=nantes.done
+reject=bgp:conn=1:scope=announced:pattern=05220000FC0000000008
+EOF_NANTES
+
+# lyon (127.0.0.2, AS 65002, rs-client) announces 10.0.1.0/24 once nantes is ready,
+# waits for the post-reset trigger 198.51.100.0/24, then announces 10.0.2.0/24 and
+# withdraws 10.0.1.0/24.
+stdin=lyon:terminator=EOF_LYON
+option=tcp_connections:value=1
+option=asn:value=65002
+option=open:value=router-id:id=127.0.0.2
+option=linger:value=true
+option=await-file:path=nantes.eor:timeout=30s
+action=send:conn=1:seq=1:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF002F02000000144001010040020602010000FDEA400304C0000202180A0001
+expect=bgp:conn=1:seq=1:announced=18C63364
+action=send:conn=1:seq=2:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF002F02000000144001010040020602010000FDEA400304C0000202180A0002
+action=send:conn=1:seq=3:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF001B020004180A00010000
+EOF_LYON
+
+# paris (127.0.0.1, AS 65001, rs-client) waits until nantes holds 10.0.1.0/24, then
+# sends the malformed-key EVPN Type 5 UPDATE (prefixlen 33), expects exact
+# NOTIFICATION 3/9 with the MP_REACH_NLRI attribute as Data, and disconnects.
+stdin=paris:terminator=EOF_PARIS
+option=tcp_connections:value=1
+option=asn:value=65001
+option=open:value=router-id:id=127.0.0.1
+option=await-file:path=nantes.got-1001:timeout=30s
+action=send:conn=1:seq=1:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0054020000003D4001010040020602010000FDE9800E2D00194604C00002010005220000FC00000000080000000000000000000000000000210A01020000000000000641
+expect=bgp:conn=1:seq=1:hex=FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF0045030309800E2D00194604C00002010005220000FC00000000080000000000000000000000000000210A01020000000000000641
+EOF_PARIS
+
+tmpfs=running.conf:terminator=EOF_CONF
+system {
+	authentication {
+		user admin {
+			password "$2a$04$UlwuiuH82Unfsq.XEMPGJeDkXwbm3KW.nvVaVXOd/JeFK8VjMjrQO";
+		}
+	}
+}
+environment {
+	ssh {
+		enabled true;
+		server main {
+			ip 127.0.0.1;
+			port $PORT2;
+		}
+	}
+}
+bus {
+	endpoint rs {
+		internal bgp-rs;
+	}
+	endpoint adj-rib-in {
+		internal bgp-adj-rib-in;
+	}
+}
+bgp {
+	router-id 192.0.2.254;
+	session {
+		asn { local 65000; }
+	}
+	filter {
+		import { final accept; }
+		export { final accept; }
+	}
+	peer paris {
+		connection {
+			local { ip 127.0.0.1; accept false; }
+			remote { ip 127.0.0.1; port $PORT; }
+		}
+		timer { connect-retry 30; }
+		session {
+			rs-client true;
+			asn { remote 65001; }
+			family {
+				ipv4/unicast { prefix { maximum 10000; } }
+				l2vpn/evpn { prefix { maximum 10000; } }
+			}
+			capability { graceful-restart disable; }
+		}
+		filter {
+			import { final accept; }
+			export { final deny; }
+		}
+		behavior { group-updates disable; }
+	}
+	peer lyon {
+		connection {
+			local { ip 127.0.0.1; accept false; }
+			remote { ip 127.0.0.2; port $PORT; }
+		}
+		timer { connect-retry 2; }
+		session {
+			rs-client true;
+			asn { remote 65002; }
+			family {
+				ipv4/unicast { prefix { maximum 10000; } }
+			}
+			capability { graceful-restart disable; }
+		}
+		behavior { group-updates disable; }
+	}
+	peer nantes {
+		connection {
+			local { ip 127.0.0.1; accept false; }
+			remote { ip 127.0.0.3; port $PORT; }
+		}
+		timer { connect-retry 2; }
+		session {
+			rs-client true;
+			asn { remote 65003; }
+			family {
+				ipv4/unicast { prefix { maximum 10000; } }
+				l2vpn/evpn { prefix { maximum 10000; } }
+			}
+			capability { graceful-restart disable; }
+		}
+		behavior { group-updates disable; }
+	}
+}
+EOF_CONF
+
+cmd=foreground:seq=1:exec=ze init:stdin=init-answers:exit=0
+cmd=background:seq=2:name=nantes:exec=le test peer --bind 127.0.0.3 --port $PORT:stdin=nantes
+cmd=background:seq=3:name=lyon:exec=le test peer --bind 127.0.0.2 --port $PORT:stdin=lyon
+cmd=background:seq=4:name=paris:exec=le test peer --bind 127.0.0.1 --port $PORT:stdin=paris
+cmd=background:seq=5:name=daemon:exec=ze start running.conf:ready=Ze running.
+reject=stderr:pattern=panic
+reject=stderr:pattern=fatal error
+
+# Causal barrier: wait for paris's malformed EVPN Type 5 session-reset and disconnect.
+cmd=foreground:seq=6:exec=le test fixture daemon/await-answer-all "show bgp peer | limit name paris | json compact" '"connections-dropped":1':timeout=45s:exit=0
+
+# Verify show system bad-packets | json records peer, family, action, and route-hex.
+cmd=foreground:seq=7:exec=ze cli -c "show system bad-packets | json compact":exit=0
+expect=stdout:contains="peer":"127.0.0.1"
+expect=stdout:contains="family":"l2vpn/evpn"
+expect=stdout:contains="action":"session-reset"
+expect=stdout:contains="route-hex":"05220000fc00000000080000000000000000000000000000210a01020000000000000641"
+
+# Verify nantes stayed Established with zero drops during paris's reset.
+cmd=foreground:seq=8:exec=ze cli -c "show bgp peer | limit name nantes | json compact":exit=0
+expect=stdout:contains="state":"established"
+expect=stdout:contains="connections-dropped":0
+
+# Wake lyon to announce 10.0.2.0/24 and withdraw 10.0.1.0/24, then await nantes receipt.
+cmd=foreground:seq=9:exec=ze cli -c "send bgp 127.0.0.2 update text origin igp nhop 192.0.2.99 nlri add 198.51.100.0/24":exit=0
+cmd=foreground:seq=10:exec=le test fixture plugin/bus-wait-file nantes.done:timeout=30s:exit=0
+
+# Confirm nantes remained Established with zero drops through lyon's post-reset updates.
+cmd=foreground:seq=11:exec=ze cli -c "show bgp peer | limit name nantes | json compact":exit=0
+expect=stdout:contains="state":"established"
+expect=stdout:contains="connections-dropped":0
+
+cmd=stop:seq=12:name=daemon:signal=term
+cmd=stop:seq=13:name=nantes
+cmd=stop:seq=14:name=lyon
+cmd=stop:seq=15:name=paris

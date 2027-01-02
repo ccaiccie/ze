@@ -80,6 +80,20 @@ func evpnWireNLRI(routeType byte, body ...byte) []byte {
 	route := make([]byte, 2+max(shortest, len(body)))
 	route[0], route[1] = routeType, byte(len(route)-2)
 	copy(route[2:], body)
+	switch routeType {
+	case 2:
+		if len(body) <= 22 {
+			route[2+22] = 48
+		}
+	case 3:
+		if len(body) <= 12 {
+			route[2+12] = 32
+		}
+	case 4:
+		if len(body) <= 18 {
+			route[2+18] = 32
+		}
+	}
 	return route
 }
 

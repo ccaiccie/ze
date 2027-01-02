@@ -1000,7 +1000,36 @@ After teardown, all overflow handles return to the pool. The system
 recovers immediately. If another peer becomes the new worst offender,
 the cycle repeats.
 
-<!-- source: internal/component/bgp/reactor/forward_pool.go -- fwdBatchHandler, fwdWorker -->
+### Item-scoped error isolation in `fwdBatchHandler`
+
+A non-transport error on one queued `fwdItem` must not abort remaining sibling
+items in the batch or corrupt the destination session. Inside `fwdBatchHandler`,
+failures across `writeEndedWithdrawals`, `writePolicyRemovals`, `rawBodies`, and
+`updates` stop the batch only when `Session.writePathEnded(peer)` reports that the
+destination connection has ended, failed a write, retired its writer, or left
+Established state. Otherwise, the handler discards pending AIGP entries since the
+failed offset (`discardPendingAIGPSince`), clears any pending item facts, and
+calls `Session.isolateFailedItem`:
+
+1. **Exact refusal accounting:** For received items (`sourceAddr != ""`),
+   `Peer.recordForwardWorkerRefusal` accumulates the exact dropped route count in
+   `forwardNotDelivered` and rates-limits per-`(source, destination)` reports to
+   1/s via `reportForwardSuppressedPair` (`doctor-bgp-forward-suppressed` with
+   subject `source + " -> " + destination` and Warn log `"forward worker
+   suppressed route item"`), preserving `reportForwardWriteRefusal(peer, "arm the write deadline", err)`'s
+   destination-only subject when arming the socket deadline fails. Originated
+   items increment `recordOriginRefusal` instead.
+2. **Scoped owed withdrawals:** `Session.writeForwardedOwedWithdrawals` scans
+   the failed item's sections (excluding removals unless `includeRemovals` is set)
+   and emits explicit withdrawals only for keys currently owned by that failed
+   source on this destination, leaving sibling sources' routes untouched and
+   skipping unkeyable NLRIs cleanly. `writeEndedWithdrawals` (`endedPathsOf`)
+   likewise skips unkeyable NLRIs rather than stalling batch drain.
+
+<!-- source: internal/component/bgp/reactor/forward_pool.go -- fwdBatchHandler, fwdWorker, writePathEnded, isolateFailedItem -->
+<!-- source: internal/component/bgp/reactor/ended_source_withdrawal.go -- writeEndedWithdrawals, endedPathsOf, writeForwardedOwedWithdrawals -->
+<!-- source: internal/component/bgp/reactor/doctor_refusals.go -- recordForwardWorkerRefusal -->
+<!-- source: internal/component/bgp/reactor/forward_path_origin_diagnostic.go -- reportForwardSuppressedPair, reportForwardWriteRefusal -->
 
 ## Deny The Worst Destination
 

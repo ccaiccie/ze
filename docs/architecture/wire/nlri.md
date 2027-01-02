@@ -497,12 +497,19 @@ Each NLRI keeps its path identifier, its label stack becomes the one field, and
 its length octet drops 24 bits per label beyond the first, so the receiver and
 Ze's own route key (`keyLabeled` with `withdraw`) find the prefix the
 announcement named. The writer allocates nothing and never writes past its
-destination; it refuses an NLRI the route key refuses. The set of families both
-entry points answer for is declared once, beside the Compatibility splitter
-(`compatibilityFamilies`); every other family's announcement and withdrawal
-are the same bytes, and the key inverse answers `ErrUnsupported` for it.
+destination; it refuses an NLRI the route key refuses. The prefix-key builders
+enforce strict bit and octet limits across all keyed families: `keyLabeled4`
+caps prefix length at 32 bits, `keyLabeled6` caps it at 128 bits, `keyVPN4`
+caps trailing prefix bits past the 64-bit RD at 32 bits, `keyVPN6` caps trailing
+prefix bits past the 64-bit RD at 128 bits, and `keyVPLS` requires an exact
+17-octet VPLS body (`Length` field `17`, 19 wire octets total). The set of
+families the withdrawal writer answers for is declared once, beside the
+Compatibility splitter (`compatibilityFamilies`); every other family's
+announcement and withdrawal are the same bytes, and the key inverse answers
+`ErrUnsupported` for it.
 <!-- source: internal/core/bgp/nlri/nlrisplit/nlrisplit.go -- SplitWithdrawn -->
-<!-- source: internal/core/bgp/nlri/nlrisplit/prefix_key.go -- GetWithdraw, keyLabeled, CompatibilitySplitter -->
+<!-- source: internal/core/bgp/nlri/nlrisplit/prefix_key.go -- GetWithdraw, keyLabeled, keyLabeled4, keyLabeled6, keyVPN4, keyVPN6, CompatibilitySplitter -->
+<!-- source: internal/core/bgp/nlri/nlrisplit/vpls_key.go -- keyVPLS -->
 <!-- source: internal/core/bgp/nlri/nlrisplit/prefix_key.go -- GetWithdrawalWriter, WithdrawalNLRIFromKey, writeWithdrawalField, writeWithdrawalNLRI -->
 <!-- source: internal/component/bgp/plugins/rib/rib_recovery.go -- recoverySentNLRI -->
 <!-- source: internal/component/bgp/reactor/reactor_api_advertised.go -- adjOutWithdrawalNLRI -->
@@ -643,10 +650,29 @@ A rule has two answers, each optional:
 | `Judge` | `message.validateMPNLRISyntax`, at the RFC 7606 walk | The verdict for the whole NLRI section of one MP attribute: well-formed, treat-as-withdraw, or session reset (NOTIFICATION 3/9 with the whole MP attribute as Data, like every MP NLRI reset: RFC 4760 Section 7) |
 | `Retain` | `reactor.typedNLRIEdit`, after the Section 5.4 type filter | The section with the malformed NLRIs removed, so neither the RIB, a synthesized withdrawal nor a relay carries them; or "cannot be walked", which resets the session |
 
+After `RetainUpdate` returns, `reactor.typedNLRIEdit` (`typedNLRIEditDetail` ->
+`validateNLRIKeys`) runs a second, zero-allocation keyability pass on every
+surviving NLRI whenever `nlrisplit.RegisteredReceiveKey(fam)` is non-nil. That
+receive-key registry covers `l2vpn/evpn` (`keyEVPN`), `ipv4/mup` and `ipv6/mup`
+(`keyMUP`), `ipv4/mpls-label` (`keyLabeled4`), `ipv6/mpls-label` (`keyLabeled6`),
+`ipv4/mpls-vpn` (`keyVPN4`), `ipv6/mpls-vpn` (`keyVPN6`), `ipv4/rtc`
+(`keyCIDR`), FlowSpec v4/v6/VPN (`keyFlowSpec`), and `l2vpn/vpls` (`keyVPLS`),
+and skips IPv4/IPv6 unicast and multicast because `ValidateUpdateRFC7606Peer`
+already validates their RFC 7606 Section 5.3 bounds beforehand. Test packages
+can isolate temporary key registry overrides through
+`nlrisplit.SnapshotReceiveKeysForTest`. `validateNLRIKeys` reuses pre-bound
+per-session scratch and callback state (`typedNLRIKeyScratch`,
+`typedNLRIKeyCheck`, `typedNLRIKeyVisitor`) so well-formed routes incur zero
+heap allocations. Any unkeyable NLRI resets the session via
+`applyRFC7606` and `rfc7606ResetNotificationWithRoute`, sends BGP
+`NOTIFICATION 3/9` with the attribute as Data, emits a Warn log naming `peer`,
+`family`, `reason`, and `route-hex`, and records the offending UPDATE and route
+octets via `badpacket.RecordWithRouteInInstance`.
+
 | Family | Rule | Judge | Retain |
 |--------|------|-------|--------|
 | `bgp-ls/bgp-ls`, `bgp-ls/bgp-ls-vpn` | RFC 9552 Section 8.2.2 (`nlri-bgpls.md`) | session reset when the NLRI lengths do not sum to the attribute | removes each skipable malformed Link-State NLRI ('NLRI discard') |
-| `l2vpn/evpn` | RFC 7432 Sections 7.1 to 7.4, RFC 9136 Section 3.1 (`nlri-evpn.md`, "Received lengths") | none | removes nothing; a route whose Length its type does not have makes the section unwalkable |
+| `l2vpn/evpn` | RFC 7432 Sections 7.1 to 7.4, RFC 9136 Section 3.1 (`nlri-evpn.md`, "Received lengths") | none | removes nothing; an outer Length its type does not allow, or an unkeyable inner prefix/MAC/IP length checked by `RegisteredReceiveKey` post-`RetainUpdate`, resets the session |
 | `ipv4/sr-policy`, `ipv6/sr-policy` | RFC 9830 Section 5 | see below | removes each NLRI of the wrong length |
 
 SR Policy (SAFI 73). RFC 9830 Section 2.1 fixes the NLRI Length per AFI: "When
@@ -670,8 +696,12 @@ reset sends NOTIFICATION 3/9 with the MP attribute that held the malformed NLRI
 as Data, the same as an unwalkable section (RFC 4760 Section 7).
 
 <!-- source: internal/core/bgp/nlri/nlrisyntax/nlrisyntax.go -- Rule, Register, Get -->
+<!-- source: internal/core/bgp/nlri/nlrisplit/prefix_key.go -- RegisteredReceiveKey, SnapshotReceiveKeysForTest -->
+<!-- source: internal/core/bgp/nlri/nlrisplit/evpn_key.go -- keyEVPN -->
 <!-- source: internal/component/bgp/message/rfc7606.go -- validateMPNLRISyntax, mpNLRIJudgementResult -->
-<!-- source: internal/component/bgp/reactor/session_validation_nlritype.go -- typedNLRIEdit -->
+<!-- source: internal/component/bgp/reactor/session_validation_nlritype.go -- typedNLRIEdit, typedNLRIEditDetail, validateNLRIKeys -->
+<!-- source: internal/component/bgp/reactor/session_validation.go -- applyRFC7606, rfc7606ResetNotificationWithRoute -->
+<!-- source: internal/core/badpacket/badpacket.go -- RecordWithRouteInInstance -->
 <!-- source: internal/component/bgp/plugins/nlri/srpolicy/split.go -- SplitSRPolicy, judgeSRPolicySection, retainSRPolicySection -->
 
 ### SR-Policy NLRI in `ze bgp decode` and the engine JSON
@@ -958,4 +988,17 @@ func (i *INET) Index() []byte {
 
 ---
 
-**Last Updated: 2026-01-30
+## Facts
+
+| Fact | Source | Status | Date |
+|------|--------|--------|------|
+| FRR frr-10.7.1 parses EVPN, VPN and labeled-unicast NLRIs in bgp_nlri_parse before RIB insertion or route reflection, and resets the session with NOTIFICATION 3/9 on any negative parser return; an FRR route reflector therefore does not relay these malformed routes unread. | https://github.com/FRRouting/frr frr-10.7.1 bgpd/bgp_packet.c bgp_nlri_parse | verified: read upstream source clean room, no code copied | 2027-01-02 |
+| FRR frr-10.7.1 rejects EVPN Type 5 routes with IPv4 prefix length above 32 or IPv6 prefix length above 128, and rejects EVPN Type 2 routes with MAC address length other than 48 or IP address length not in {0, 32, 128}, resetting the session with NOTIFICATION 3/9. | https://github.com/FRRouting/frr frr-10.7.1 bgpd/bgp_evpn.c process_type5_route, https://github.com/FRRouting/frr frr-10.7.1 bgpd/bgp_evpn.c process_type2_route | verified: read upstream source clean room, no code copied | 2027-01-02 |
+| FRR frr-10.7.1 rejects VPN NLRIs with prefixlen below 88 bits or trailing prefix exceeding address family length, and rejects labeled-unicast NLRIs with prefixlen below 24 bits, missing bottom-of-stack on announcements, or prefix exceeding 32/128 bits, resetting the session with NOTIFICATION 3/9. | https://github.com/FRRouting/frr frr-10.7.1 bgpd/bgp_mplsvpn.c bgp_nlri_parse_vpn, https://github.com/FRRouting/frr frr-10.7.1 bgpd/bgp_label.c bgp_nlri_parse_label, https://github.com/FRRouting/frr frr-10.7.1 bgpd/bgp_label.c bgp_nlri_get_labels | verified: read upstream source clean room, no code copied | 2027-01-02 |
+| BIRD v3.4.1 decodes EVPN Type 2, VPN and labeled-unicast NLRIs in bgp_decode_nlri before bgp_rte_update and resets the session on parse errors: EVPN Type 2 rejects MAC length other than 48 and IP length not in {0, 32, 128} (NOTIFICATION 3/10); VPN rejects prefixlen below 24, missing bottom-of-stack on announcements, RD shorter than 64 bits, or prefix exceeding 32/128 bits (NOTIFICATION 3/1 or 3/10); labeled-unicast rejects prefixlen below 24 even on withdrawals (NOTIFICATION 3/1). | https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_nlri, https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_evpn_mac, https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_evpn_ip, https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_nlri_vpn4, https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_nlri_vpn6, https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_mpls_labels | verified: read upstream source clean room, no code copied | 2027-01-02 |
+| BIRD v3.4.1 has no dedicated EVPN Type 5 decoder and routes Type 5 through bgp_decode_evpn_unknown (checking only length >= 8 for the Route Distinguisher), so a BIRD v3.4.1 route reflector relays a malformed EVPN Type 5 route unread. | https://github.com/CZ-NIC/bird v3.4.1 proto/bgp/packets.c bgp_decode_nlri_evpn | verified: read upstream source clean room, no code copied | 2027-01-02 |
+| GoBGP v4.11.0 rejects EVPN Type 5 prefix lengths exceeding address length, EVPN Type 2 MAC address lengths other than 48 or IP address lengths not in {0, 32, 128}, and VPN or labeled-unicast NLRIs with missing bottom-of-stack when expected, short length, or prefix bits exceeding 32/128, resetting the session. | https://github.com/osrg/gobgp v4.11.0 pkg/packet/bgp/bgp.go EVPNIPPrefixRoute.DecodeFromBytes, https://github.com/osrg/gobgp v4.11.0 pkg/packet/bgp/bgp.go EVPNMacIPAdvertisementRoute.DecodeFromBytes, https://github.com/osrg/gobgp v4.11.0 pkg/packet/bgp/bgp.go MPLSLabelStack.DecodeFromBytes, https://github.com/osrg/gobgp v4.11.0 pkg/packet/bgp/bgp.go LabeledVPNIPAddrPrefix.decodeFromBytes, https://github.com/osrg/gobgp v4.11.0 pkg/packet/bgp/bgp.go LabeledIPAddrPrefix.decodeFromBytes | verified: read upstream source clean room, no code copied | 2027-01-02 |
+
+---
+
+**Last Updated: 2027-01-02

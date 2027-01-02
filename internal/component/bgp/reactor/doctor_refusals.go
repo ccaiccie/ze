@@ -15,6 +15,7 @@ import (
 	"github.com/ze-software/ze/internal/core/diagnostic"
 	"github.com/ze-software/ze/internal/core/family"
 	"github.com/ze-software/ze/internal/core/textbuf"
+	"github.com/ze-software/ze/pkg/plugin/rpc"
 )
 
 type refusalClass uint8
@@ -147,10 +148,18 @@ type refusalSnapshot struct {
 	latest [refusalClassCount]latestRefusal
 }
 
+type forwardSuppressedBudget struct {
+	lastEmit time.Time
+	pending  uint64
+	family   string
+}
+
 type peerRefusals struct {
-	mu              sync.Mutex
-	data            *refusalSnapshot
-	malformedEvents malformedEventBudget
+	mu                sync.Mutex
+	data              *refusalSnapshot
+	malformedEvents   malformedEventBudget
+	forwardSuppressed map[string]*forwardSuppressedBudget
+	lastSelectedWarn  time.Time
 }
 
 // recordRefusal runs only after the producer knows this neighbor lost routes.
@@ -350,6 +359,117 @@ func (item *fwdItem) forwardRefusalContext() *bgpctx.EncodingContext {
 		}
 	}
 	return item.peer.sendContext()
+}
+
+// reportSelectedRefusal logs a rate-limited 1/s Warn line for a permanent
+// SelectRoutes refusal, naming peer, family, reason, and offending route-hex.
+func (p *Peer) reportSelectedRefusal(route rpc.SelectedRoute, cause rpc.SelectedRefusal, err error) {
+	if p == nil {
+		return
+	}
+	record := &p.refusals
+	record.mu.Lock()
+	c := p.clock
+	if c == nil {
+		c = clock.RealClock{}
+	}
+	now := c.Now()
+	allow := record.lastSelectedWarn.IsZero() || now.Sub(record.lastSelectedWarn) >= time.Second
+	if allow {
+		record.lastSelectedWarn = now
+	}
+	record.mu.Unlock()
+	if !allow {
+		return
+	}
+	routesLogger().Warn("selected route not sent, and any earlier version of it withdrawn",
+		"code", codeDoctorBGPRouteNotSent,
+		"peer", p.addrString,
+		"family", route.Family,
+		"reason", cause.String(),
+		"route-hex", selectedRouteHex(route),
+		"error", err,
+	)
+}
+
+// recordForwardWorkerRefusal increments forwardNotDelivered on the destination
+// peer and emits a rate-limited 1/s per-(source, destination) warning and log
+// carrying the exact coalesced route count, source, destination, and family.
+func (p *Peer) recordForwardWorkerRefusal(source, fam string, count int, cause error) {
+	if p == nil {
+		return
+	}
+	if count <= 0 {
+		return
+	}
+	p.recordRefusal(forwardNotDelivered, count, refusalDetail{direction: "from", subject: source, outcome: fam})
+	var emitCount uint64
+	var emitFam string
+	record := &p.refusals
+	record.mu.Lock()
+	c := p.clock
+	if c == nil {
+		c = clock.RealClock{}
+	}
+	now := c.Now()
+	if record.forwardSuppressed == nil {
+		record.forwardSuppressed = make(map[string]*forwardSuppressedBudget)
+	}
+	budget := record.forwardSuppressed[source]
+	if budget == nil {
+		budget = &forwardSuppressedBudget{}
+		record.forwardSuppressed[source] = budget
+	}
+	budget.pending += uint64(count) //nolint:gosec // count > 0 checked above.
+	if fam != "" {
+		budget.family = fam
+	}
+	if budget.lastEmit.IsZero() || now.Sub(budget.lastEmit) >= time.Second {
+		emitCount = budget.pending
+		emitFam = budget.family
+		budget.pending = 0
+		budget.lastEmit = now
+	}
+	record.mu.Unlock()
+	if emitCount > 0 {
+		reportForwardSuppressedPair(source, p.addrString, emitFam, emitCount, cause)
+	}
+}
+
+// itemRefusalUnitsAndFamily counts failing route units and reads the primary
+// address family across the failed portion of item without failing on malformed sections.
+func itemRefusalUnitsAndFamily(ctx *bgpctx.EncodingContext, item *fwdItem, startBody, startUpdate int, includeRemovals bool) (int, string) {
+	count := 0
+	famName := ""
+	visit := func(raw []byte, fam family.Family, withdraw, _ bool) error { //nolint:unparam // Visitor signature required by fwdBodySections and fwdUpdateSections.
+		fk := familyKey(fam)
+		if famName == "" {
+			if name := fam.String(); name != "" {
+				famName = name
+			}
+		}
+		count += countPrefixEntries(fk, raw, ctx.AddPath(fam), withdraw)
+		return nil
+	}
+	walkBodies := func(bodies [][]byte, updates []*message.Update) {
+		for _, body := range bodies {
+			_ = fwdBodySections(body, visit) //nolint:errcheck // Count entries already visited if framing stops.
+		}
+		for _, update := range updates {
+			_ = fwdUpdateSections(update, visit) //nolint:errcheck // Count entries already visited if framing stops.
+		}
+	}
+	if includeRemovals {
+		for i := range item.policyRemovals {
+			removal := &item.policyRemovals[i]
+			walkBodies(removal.rawBodies, removal.updates)
+		}
+	}
+	walkBodies(item.rawBodies[startBody:], item.updates[startUpdate:])
+	if famName == "" {
+		famName = "unknown"
+	}
+	return max(count, 1), famName
 }
 
 // forwardedRouteUnits walks the materialized output without repacking it.

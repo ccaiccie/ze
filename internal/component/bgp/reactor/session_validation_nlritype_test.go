@@ -5,6 +5,7 @@ import (
 
 	"github.com/ze-software/ze/internal/component/bgp/message"
 	"github.com/ze-software/ze/internal/core/bgp/attribute"
+	"github.com/ze-software/ze/internal/core/bgp/nlri/nlrisplit"
 	"github.com/ze-software/ze/internal/core/bgp/nlri/nlrisyntax"
 	"github.com/ze-software/ze/internal/core/bgp/nlri/nlritype"
 	"github.com/ze-software/ze/internal/core/family"
@@ -47,11 +48,16 @@ func TestTypedNLRIEditConsultsRegistry(t *testing.T) {
 	}
 
 	t.Cleanup(nlrisyntax.SnapshotForTest())
-	if edits, ok := edit(evpn, badEVPN); !ok || len(edits) != 0 {
-		t.Fatalf("EVPN with no rule: ok=%v edits=%+v, want untouched", ok, edits)
+	if _, ok := edit(evpn, badEVPN); ok {
+		t.Fatalf("EVPN with nlrisyntax cleared: expected receive-key refusal while nlrisplit keeps EVPN registered")
 	}
 	edits, ok = edit(bgpls, badLS)
 	if !ok || len(edits) != 0 {
 		t.Fatalf("BGP-LS with no rule: ok=%v edits=%+v, want untouched", ok, edits)
+	}
+
+	t.Cleanup(nlrisplit.SnapshotReceiveKeysForTest())
+	if edits, ok := edit(evpn, badEVPN); !ok || len(edits) != 0 {
+		t.Fatalf("EVPN with no rule: ok=%v edits=%+v, want untouched", ok, edits)
 	}
 }

@@ -321,6 +321,32 @@ func TestShowSystemBadPackets(t *testing.T) {
 	assertLimitKeyPipeRefusals(t, limitKeyProtocol, func(ops []command.PipeOperation) (*plugin.Response, error) {
 		return handleShowSystemBadPackets(nil, commandtest.Args().WithPipeOperations(ops))
 	})
+
+	// RecordWithRouteInInstance preserves optional family and route-hex JSON fields while
+	// plain Record omits them (omitempty).
+	_ = badpacket.RecordWithRouteInInstance("", "bgp", "192.0.2.4", "UPDATE", "session-reset", "bad key",
+		"l2vpn/evpn", "0522deadbeef", []byte{0xff, 0x01})
+	routeResp, err := handleShowSystemBadPackets(nil, countFirstArgs("count", "2"))
+	require.NoError(t, err)
+	require.Equal(t, plugin.StatusDone, routeResp.Status)
+	routeRaw, err := json.Marshal(routeResp.Data)
+	require.NoError(t, err)
+	var routeDecoded map[string]any
+	require.NoError(t, json.Unmarshal(routeRaw, &routeDecoded))
+	assertKebabCaseKeys(t, routeDecoded, "bad-packets-with-route")
+	pktList, ok := routeDecoded["packets"].([]any)
+	require.True(t, ok)
+	require.Len(t, pktList, 2)
+	firstPkt, ok := pktList[0].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "l2vpn/evpn", firstPkt["family"])
+	assert.Equal(t, "0522deadbeef", firstPkt["route-hex"])
+	secondPkt, ok := pktList[1].(map[string]any)
+	require.True(t, ok)
+	_, hasFam := secondPkt["family"]
+	_, hasRouteHex := secondPkt["route-hex"]
+	assert.False(t, hasFam, "Record without family must omit family key")
+	assert.False(t, hasRouteHex, "Record without route-hex must omit route-hex key")
 }
 
 // TestShowSystemDiagnosticsBadPacketCount verifies show system diagnostics reports the

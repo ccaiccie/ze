@@ -783,9 +783,19 @@ forwarding path.
 A selected local route that cannot be built, does not fit, or has no next hop this
 peer can use also retires the prior selected output. The batch goes on with its
 next route, and the result of the refused one is `rpc.SelectedRefused` with its
-cause.
+cause. `SelectRoutes` and `selectRoute` separate permanent route refusals from
+transient retryable conditions and call-fatal destination errors:
+
+| Condition | Result / Behavior | Settlement |
+|-----------|-------------------|------------|
+| Permanent key/encode failure (`SelectedRefusalKey = 4`), oversize (`SelectedRefusalSize = 1`), missing next hop (`SelectedRefusalNextHop = 2`), or build refusal (`SelectedRefusalBuild = 3`) (`isSelectedPermanentRefusalError`) | Returns `rpc.SelectedRefused` with `refusal`, withdraws any prior held version via `refuseSelectedRoute` or `writeSelectedSettled`, and emits a 1/s Warn log naming `peer`, `family`, `reason`, and `route-hex` (`reportSelectedRefusal`) | Permanent refusal (`refusal` `4` is also permitted alongside `SelectedRouteAbsent`) |
+| Transient non-transport condition (`isSelectedRetryError`) | Returns `rpc.SelectedRetry` (`8`) via `retrySelectedRoute` without returning a call-fatal batch error or blocking sibling routes | `bgp-rib` keeps the key pending/unsettled and retires/retries it later |
+| Destination session ended, socket failed, or call-fatal error | Aborts remaining routes and returns the error (`SelectRoutes`) | Batch halted |
 <!-- source: internal/component/bgp/reactor/selected_origin.go -- selectOrigin -->
 <!-- source: internal/component/bgp/reactor/origin_refused.go -- writeSelectedItems, refusedSelection -->
+<!-- source: internal/component/bgp/reactor/reactor_api_selected.go -- SelectRoutes, selectRoute, refuseSelectedRoute, retrySelectedRoute, writeSelectedSettled, isSelectedRetryError, isSelectedPermanentRefusalError -->
+<!-- source: internal/component/bgp/reactor/doctor_refusals.go -- reportSelectedRefusal -->
+<!-- source: pkg/plugin/rpc/selected.go -- SelectedRouteOutcome, SelectedRetry, SelectedRefused, SelectedRefusalKey -->
 <!-- test: internal/component/bgp/reactor/origin_refused_owner_test.go TestRefusedSelectedOriginWithdrawsAndGoesOn -->
 
 The final writer checks the issued origin write under the socket lock.

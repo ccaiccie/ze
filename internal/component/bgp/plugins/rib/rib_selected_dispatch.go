@@ -4,6 +4,7 @@ package rib
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"iter"
@@ -19,6 +20,7 @@ import (
 	"github.com/ze-software/ze/internal/core/bgp/nlri/nlrisplit"
 	"github.com/ze-software/ze/internal/core/family"
 	"github.com/ze-software/ze/internal/core/rib/locrib"
+	"github.com/ze-software/ze/internal/core/textbuf"
 	"github.com/ze-software/ze/pkg/plugin/rpc"
 )
 
@@ -130,8 +132,9 @@ type selectedDestination struct {
 	// readyAt is when ready became true. attached is true for a Session that ran
 	// before the RIB joined it (noteAttached). Both say whether the sent event of
 	// the End-of-RIB can still come (startingLocked).
-	readyAt  time.Time
-	attached bool
+	readyAt         time.Time
+	lastRefusalWarn time.Time
+	attached        bool
 	// first holds the keys that were current when the Session came up and that the
 	// engine has not answered yet. They are written before any later key, and the
 	// readiness report waits for them alone. Each is in pending too.
@@ -814,16 +817,31 @@ func (d *selectedDispatch) completeLocked(destination *selectedDestination, item
 			// to record that it is not currently on the wire.
 			destination.acknowledged[item.key] = selectedAcknowledgment{revision: scopedRevision(item.route.Revision),
 				native: item.route.KeyNLRI, source: item.source, possible: true, heldBack: true, family: item.route.Family, absence: item.absence}
-		case rpc.SelectedSuppressed, rpc.SelectedAbsent, rpc.SelectedRefused:
-			// A refused route is settled at this revision, like a suppressed
-			// one: the writer withdrew what the peer held, and the same route
-			// would be refused again, so it is not retried.
+		case rpc.SelectedSuppressed, rpc.SelectedAbsent:
 			if d.currentForLocked(destination, item.key) != nil {
 				destination.acknowledged[item.key] = selectedAcknowledgment{revision: scopedRevision(item.route.Revision),
 					native: item.route.KeyNLRI, source: item.source, family: item.route.Family, absence: item.absence}
 			} else {
 				delete(destination.acknowledged, item.key)
 			}
+		case rpc.SelectedRefused:
+			// A refused route is settled at this revision, like a suppressed
+			// one: the writer withdrew what the peer held, and the same route
+			// would be refused again, so it is not retried.
+			destination.warnSelectedRefusalLocked(item, result)
+			if d.currentForLocked(destination, item.key) != nil {
+				destination.acknowledged[item.key] = selectedAcknowledgment{revision: scopedRevision(item.route.Revision),
+					native: item.route.KeyNLRI, source: item.source, family: item.route.Family, absence: item.absence}
+			} else {
+				delete(destination.acknowledged, item.key)
+			}
+		case rpc.SelectedRetry:
+			cause := errors.New("selected writer asked to retry route; route remains pending")
+			ack := destination.acknowledged[item.key]
+			ack.failure = &selectedWriteFailure{revision: scopedRevision(item.route.Revision), kind: item.route.Kind, cause: cause}
+			destination.acknowledged[item.key] = ack
+			refused = errors.Join(refused, cause)
+			continue
 		case rpc.SelectedStaleRevision:
 			cause := errors.New("selected writer reports a newer revision; reconcile the current destination selection")
 			ack := destination.acknowledged[item.key]
@@ -859,6 +877,32 @@ func (d *selectedDispatch) completeLocked(destination *selectedDestination, item
 		}
 	}
 	return refused
+}
+
+func (destination *selectedDestination) warnSelectedRefusalLocked(item *selectedDispatchItem, result rpc.SelectedRouteResult) {
+	if !destination.lastRefusalWarn.IsZero() && time.Since(destination.lastRefusalWarn) < time.Second {
+		return
+	}
+	destination.lastRefusalWarn = time.Now()
+	source := "local-origin"
+	if item.route.Route != nil && item.route.Route.SourcePeer != "" {
+		source = item.route.Route.SourcePeer
+	} else if item.source != 0 {
+		var tb textbuf.Buffer
+		source = tb.Str("owner-").Uint(item.source).String()
+	}
+	raw := item.route.KeyNLRI
+	if len(raw) == 0 && item.route.Route != nil {
+		raw = item.route.Route.NLRI
+	}
+	logger().Warn("selected route permanently refused by writer; settling key",
+		"code", codeDoctorBGPSelectedOutput,
+		"peer", destination.address,
+		"source", source,
+		"family", item.route.Family,
+		"refusal", result.Refusal.String(),
+		"route-hex", hex.EncodeToString(raw),
+	)
 }
 
 // batchLocked derives absence only from possible output. Suppressed current

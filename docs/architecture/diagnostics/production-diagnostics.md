@@ -499,25 +499,37 @@ rather than fabricating a match or verdict.
 storing offending wire frames capped at `4096` bytes (`MaxPayloadBytes`, 64 KiB
 max total memory) with monotonic `pkt-<N>` IDs, protocol, optional
 `network-instance` (`PacketRecord.NetworkInstance`, `omitempty`, populated via
-`RecordInInstance`), peer, message type,
-action, reason, original length, truncation flag, and lowercase hex payload. It
-runs only on cold error and panic paths — BGP RFC 7606 actions
-(`session_validation.go`), BGP header/length parse errors on both standard
-(`session_read.go`) and coalesced (`session_coalesce.go`) read paths, and
-`taskguard` panic recovery (`taskguard.Context.RawFrame`, captured inside
-`finishReadBuffer` via `capturePanicFrame` only when `!*kept` before
-`returnReadBuffer` recycles the buffer) — adding zero allocations on happy
-paths.
+`RecordInInstance`), optional `family` (`PacketRecord.Family`, `omitempty`),
+optional `route-hex` (`PacketRecord.RouteHex`, `omitempty`), peer, message type,
+action, reason, original length, truncation flag, and lowercase hex payload.
+Callers record route context via `RecordWithRouteInInstance`
+when an offending NLRI causes a session reset (`RFC 7606 session-reset` Warn log
+with `peer`, `family`, `reason`, and `route-hex` fields). It runs only on cold
+error and panic paths — BGP RFC 7606 actions (`session_validation.go`), BGP
+header/length parse errors on both standard (`session_read.go`) and coalesced
+(`session_coalesce.go`) read paths, and `taskguard` panic recovery
+(`taskguard.Context.RawFrame`, captured inside `finishReadBuffer` via
+`capturePanicFrame` only when `!*kept` before `returnReadBuffer` recycles the
+buffer) — adding zero allocations on happy paths.
 
 `show system bad-packets [| first <N>]` (`ze-cmd:show-system-bad-packets`,
 `<N>` `1..16`) returns captured records newest-first with command-owned pipe
 filter `| limit protocol <name>`, and `show system diagnostics` reports `bad-packet-count`
 in `runtime`.
 
-<!-- source: internal/core/badpacket/badpacket.go -- PacketRecord, Record, RecordInInstance, Snapshot, Count, CopyBounded, MaxRecords, MaxPayloadBytes -->
+Per-`(source, destination)` forwarding worker suppression findings
+(`doctor-bgp-forward-suppressed`) are likewise rate-limited to 1/s per pair in
+`recordForwardWorkerRefusal` (`reportForwardSuppressedPair`) with subject
+`source -> destination`, accumulating exact dropped route counts across the 1s
+suppression window without perturbing `reportForwardWriteRefusal`'s
+destination-only subject (`doctor-bgp-forward-write-refused`).
+
+<!-- source: internal/core/badpacket/badpacket.go -- PacketRecord, Record, RecordInInstance, RecordWithRouteInInstance, Snapshot, Count, CopyBounded, MaxRecords, MaxPayloadBytes -->
 <!-- source: internal/component/cmd/show/bad_packets.go -- handleShowSystemBadPackets, protocolLimitPipeFilter -->
 <!-- source: internal/component/bgp/reactor/session_read.go -- finishReadBuffer, capturePanicFrame -->
-<!-- source: internal/component/bgp/reactor/session_validation.go -- recordBadUpdate -->
+<!-- source: internal/component/bgp/reactor/session_validation.go -- recordBadUpdate, recordBadUpdateWithRoute, rfc7606ResetNotificationWithRoute -->
+<!-- source: internal/component/bgp/reactor/doctor_refusals.go -- recordForwardWorkerRefusal -->
+<!-- source: internal/component/bgp/reactor/forward_path_origin_diagnostic.go -- reportForwardSuppressedPair, reportForwardWriteRefusal -->
 
 ### Registrable support bundle modules (`internal/core/supportreg`)
 

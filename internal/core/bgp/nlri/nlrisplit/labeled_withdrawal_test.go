@@ -76,7 +76,7 @@ func TestLabeledWithdrawalOneCompatibilityField(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			announced := routeKeys(t, SplitLabeled, section, tt.addPath, false)
+			announced := routeKeys(t, tt.fam, SplitLabeled, section, tt.addPath, false)
 			routes := len(announced)
 			n, err := GetWithdrawalWriter(tt.fam)(section, section, tt.addPath, false)
 			if err != nil {
@@ -95,7 +95,7 @@ func TestLabeledWithdrawalOneCompatibilityField(t *testing.T) {
 			}
 			// Each withdrawal names the route its announcement named, so an
 			// Adj-RIB-Out keyed by route identity finds it.
-			withdrawn := routeKeys(t, splitVPN, section[:n], tt.addPath, true)
+			withdrawn := routeKeys(t, tt.fam, splitVPN, section[:n], tt.addPath, true)
 			for i := range announced {
 				if announced[i] != withdrawn[i] {
 					t.Fatalf("route %d: announced key %X, withdrawn key %X", i, announced[i], withdrawn[i])
@@ -132,18 +132,19 @@ func TestLabeledWithdrawalRefusesMalformed(t *testing.T) {
 }
 
 // routeKeys frames section with split and returns each route's identity
-// (keyLabeled), the ADD-PATH identifier kept in front of it.
-func routeKeys(t *testing.T, split Splitter, section []byte, addPath, withdraw bool) []string {
+// (GetPrefixKey(fam)), the ADD-PATH identifier kept in front of it.
+func routeKeys(t *testing.T, fam family.Family, split Splitter, section []byte, addPath, withdraw bool) []string {
 	t.Helper()
 	head := 0
 	if addPath {
 		head = 4
 	}
+	keyFn := GetPrefixKey(fam)
 	var keys []string
 	var keyErr error
 	_, err := split(section, addPath, func(route []byte) bool {
 		scratch := make([]byte, PrefixKeyScratchSize)
-		key, err := keyLabeled(route[head:], scratch, withdraw)
+		key, err := keyFn(route[head:], scratch, withdraw)
 		if err != nil {
 			keyErr = err
 			return false

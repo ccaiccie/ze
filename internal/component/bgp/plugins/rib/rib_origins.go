@@ -124,7 +124,7 @@ func (d *selectedDispatch) noteOriginDeliveriesLocked(destination *selectedDesti
 			if err := d.reelectOriginLocked(scope, item.key, false); err != nil {
 				d.failLocked(err)
 			}
-		case rpc.SelectedStaleRevision:
+		case rpc.SelectedStaleRevision, rpc.SelectedRetry:
 			// The writer left the session as it was.
 		case rpc.SelectedOutcomeUnspecified:
 			panic("BUG: validated selected outcome is unspecified")
