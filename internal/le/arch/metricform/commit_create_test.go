@@ -1,5 +1,5 @@
 // VALIDATES: `./le commit create` runs the check over the commit it prepares
-// (the wiring row of plan/release/fixes/spec-metrics-one-form-1-interfaces.md):
+// (spec-metrics-one-form-1-interfaces):
 // a commit that adds a metric in the old way is refused with the page of the
 // form, and the same commit with an old name is not. This external test package
 // imports the commit code, which the check itself must not do.

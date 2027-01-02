@@ -13,7 +13,7 @@ The work in hand has its plans, and each plan has a section "State of the work".
 in this order:
 
 1. `spec-vpp-link-follows-the-cable`: implemented and closed (`dbe2d83509`..`81dbb27660`).
-2. `plan/release/fixes/spec-metrics-one-form-1-interfaces.md`, from phase 5.
+2. `spec-metrics-one-form-1-interfaces`: implemented and closing.
 3. Children 2 to 5 of `plan/release/fixes/spec-metrics-one-form-0-umbrella.md`.
 
 Nothing in them waits for Thomas. Standing orders: no push, and no Docker on the Mac. The

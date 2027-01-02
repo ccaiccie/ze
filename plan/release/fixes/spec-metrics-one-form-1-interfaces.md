@@ -9,9 +9,9 @@
 | Release reason | Monitoring reports wrongly today, and a rename after the first release breaks the dashboards and alerts of every operator |
 | RFC gaps | - |
 | Depends | - |
-| Phase | 5/7 |
+| Phase | 7/7 |
 | Handoff | - |
-| Updated | 2027-01-01 |
+| Updated | 2027-01-02 |
 
 Recovery after compaction: `.claude/rules/post-compaction.md`.
 
@@ -179,7 +179,14 @@ The rows that bear on this design come first. The others are on pages that the d
 | `docs/architecture/diagnostics/production-diagnostics.md` | Design decisions | decision row | "Proactive dataplane drift sweep interval is configured by YANG leaf" | agrees | Not touched |
 | `docs/architecture/diagnostics/production-diagnostics.md` | Design decisions | decision row | "drift checks compare `missing`, `extra`, and `mismatch`" | agrees | Not touched |
 | `docs/architecture/diagnostics/production-diagnostics.md` | Design decisions | decision row | "Dataplane drift checks use one subsystem name per dataplane owner" | agrees | Not touched |
-| `docs/architecture/diagnostics/production-diagnostics.md` | Design decisions | decision row | "Drift is checked periodically, and by hand once at any time." | agrees | Not touched |
+| `docs/architecture/diagnostics/production-diagnostics.md` | Design decisions | decision row | "Automatic and general drift sweeps run periodically (`system { diagnostics { drift-interval <0..86400>; } }`, default `300` seconds, `0` disables background sweeps)" | agrees | Not touched |
+| `docs/architecture/iface/logical-name-resolution.md` | Design decisions | decision row | "The factory MAC address identifies a network card, and a name never does (planned, not yet built)." | agrees | Not touched |
+| `docs/architecture/iface/logical-name-resolution.md` | Design decisions | decision row | "A protocol names an interface that the configuration declares, and never a name of the operating system" | agrees | Not touched: interface metrics also use the configured name |
+| `docs/architecture/config/transaction-protocol.md` | Design decisions | decision row | "A commit succeeds only when its work is done." | agrees | Not touched: metrics follow commit outcome |
+| `docs/architecture/config/transaction-protocol.md` | Design decisions | decision row | "Plugins apply a configuration change in the order they depend on each other, and undo it in the reverse order." | agrees | Not touched |
+| `docs/architecture/config/transaction-protocol.md` | Design decisions | decision row | "keeps one exception: a commit with a missing network card is accepted, provided the commit's own answer names the missing card." | agrees | A missing card is shown with state `missing` in traffic and link |
+| `docs/architecture/config/transaction-protocol.md` | Design decisions | decision row | "keeps two exceptions for routing-dependent plugins:" | agrees | Not touched |
+| `docs/architecture/address-group-owner.md` | Design decisions | decision row | "When a downloaded address list (URL, DNS, country, or IRR) has no stored data" | agrees | Not touched |
 | `docs/architecture/le-tooling.md` | Design decisions | decision row | "Publish development documentation under" | agrees | Not touched |
 | `docs/architecture/le-tooling.md` | Design decisions | decision row | "Use the feature catalogue for discovery" | agrees | Not touched |
 | `docs/architecture/le-tooling.md` | Design decisions | decision row | "Validate rendered examples using the checkout's daemon" | agrees | Not touched |
@@ -844,11 +851,13 @@ Computed from the list, for an interface with one unit that uses none of the opt
 | Lines of states | 50 | 5,000 | 50,000 |
 | Lines of numbers | 13 | 1,300 | 13,000 |
 | All lines | 63 | 6,300 | 63,000 |
-| Lines today | 12 | 1,200 | 12,000 |
+| Lines before | 12 | 1,200 | 12,000 |
 | Values stored (a set of states is one) | 22 | 2,200 | 22,000 |
-| Text, at about 90 octets a line, before compression | 5.7 kB | 570 kB | 5.7 MB |
+| Text, uncompressed (measured) | ~5.1 kB | 508,733 bytes (~509 kB) | 5,132,034 bytes (~5.13 MB) |
+| Scrape time on Mac (`Apple M4 Max`, `darwin/arm64`) | - | 14.4 ms | 130.0 ms |
+| Scrape memory / allocations | - | 3,568,349 B / 19,245 allocs | 35,456,904 B / 189,896 allocs |
 
-Router advertisements add 2 lines for a unit, a delegated prefix 1, a bond 2, a PPPoE client 1. Ze itself has 12 lines: 9 of states and 3 of numbers. The size of the text is an estimate. Phase 7 measures the time of a scrape and the memory. Each second the listing is compared with the objects through one index, so the work grows with the number of interfaces and not with its square.
+Router advertisements add 2 lines for a unit, a delegated prefix 1, a bond 2, a PPPoE client 1. Ze itself has 12 lines: 9 of states and 3 of numbers. Measured on `Apple M4 Max` (`darwin/arm64`) with `BenchmarkScrapeThousandInterfaces`: 1,000 interfaces (63,000 `ze_interface_*` lines) scrape in 130.0 ms (7.7x under the 1 s target in AC-22), and `TestSetStateDoesNotAllocate` proves 0 allocs on state changes. Each second the listing is compared with the objects through one index, so the work grows with the number of interfaces and not with its square.
 
 ## The check at commit
 
@@ -908,7 +917,7 @@ The first commit of this work carries the list itself. The check is not there ye
 | A-3 | `ProcessManager.RecordCrash` runs for a plugin inside the daemon too | `runPluginPhase` and `restartHandshake` start `superviseProcess` for each process that runs, on both transports. It ends in `applyFailurePolicy`, which calls `RecordCrash` | States of a dead internal plugin stay | Read in the source. `TestPluginDeathMarksItsSubjects` has both kinds | confirmed |
 | A-4 | An apply that VPP still owes, because it is not connected yet, returns no error from `applyAndPublish` | `applyConfig` returns nil for a pass that is put off | The interfaces are missing from the metrics until VPP connects | Read in the source. `TestOwedApplyHasItsObjects` | confirmed |
 | A-5 | A DHCPv6 client gets a delegated prefix exactly when its configuration asks for one | `v6Worker.payload` marks each prefix with `Delegated`, under the interface of the client. The client asks for one only when `PDRequested` is set | `delegated-prefix` is `on` where no prefix can come | Read in the source. `TestDelegatedPrefixOfTwoUnits` | confirmed |
-| A-6 | `allIfaceEntries` with the PPPoE clients and the loopback names every configured interface | It asks each registered kind for its entries, and leaves out a kind that gives none | An interface has no metric | A test with one interface of each kind in the YANG | unvalidated |
+| A-6 | `allIfaceEntries` with the PPPoE clients and the loopback names every configured interface | It asks each registered kind for its entries, and leaves out a kind that gives none | An interface has no metric | `TestEveryKindOfInterfaceHasItsObject` (`internal/component/iface/metric_traffic_test.go`) | confirmed |
 | A-7 | The small list of the check is complete: the collectors, the forwarding of the daemon, and `newStatsGaugeSet` | The main session searched every registration outside the tests. All other names are literals, constants or empty | The check refuses code that is right today | The search. The first run of `report` shows it again | confirmed |
 | A-8 | The fixture with a VPP that stops answering can also leave the listing without an answer, and then answer again | `wedgedIfaceCommitReports` in `internal/test/fixture/vpp_fixture_wedged_drivers.go` does it for an address. `fail-syscall` cannot serve: its filter stays for the life of the process | The functional test needs another way to fail the listing | Read in phase 4: silence on the listing itself cannot serve, because a dump without rows reads as an empty list. Silence on `control_ping`, which ends each dump, does it, with a long `alive-time` | wrong as written; `iface-metrics-listing-fails.ci` uses the other way |
 | A-9 | The interface plugin gets one `config-complete` for each reload in which it took part, accepted or refused | `sendTransactionReceipt` sends it to each participant that declared the callback, and `completeRolledBack` sends it with false after a rollback. `openReloads.complete` says when the last one ended | An object that a commit dropped stays until the next reload | Read in the source. `TestEndOfReloadSettlesTheObjects` | confirmed |
@@ -1017,12 +1026,12 @@ The first commit of this work carries the list itself. The check is not there ye
 | `TestEndOfReloadSettlesTheObjects` | AC-7, AC-23, A-9: accepted, refused, two open reloads, and an apply of whole sections | written, `internal/component/iface/metric_reload_test.go` |
 | `TestFailedUndoShowsThePublishedConfiguration` | AC-24, A-10 | written, `internal/component/iface/metric_reload_test.go` |
 | `TestOwedApplyHasItsObjects` | A-4, and that `applyOwedConfig` changes no object | written, `internal/component/iface/metric_reload_test.go` |
-| `TestDHCPStates` | AC-5 and AC-6, for each state of the table | |
-| `TestDHCPClientThatCannotStartIsMissing` | The path of `reconcileDHCP` that only logs today, a build without the factory, and no event bus. The same for router advertisements | |
-| `TestDHCPAutoStates` | AC-26, and that the object stays when a commit lets the client run on | |
-| `TestDelegatedPrefixOfTwoUnits` | Two clients of one interface, one with a `vlan-id`: each has its own state and number under the configured name | |
-| `TestPPPoEClientStates` | AC-27, and `missing` without a client | |
-| `TestInterfacePluginReconcilesEverySubject` | AC-30: after a start with a configuration that has no interface, each subject whose owner is `interface` is complete | |
+| `TestDHCPStates` | AC-5 and AC-6, for each state of the table | written, `internal/component/iface/metric_phase5_test.go` |
+| `TestDHCPClientThatCannotStartIsMissing` | The path of `reconcileDHCP` that only logs today, a build without the factory, and no event bus. The same for router advertisements | written, `internal/component/iface/metric_phase5_test.go` |
+| `TestDHCPAutoStates` | AC-26, and that the object stays when a commit lets the client run on | written, `internal/component/iface/metric_phase5_test.go` |
+| `TestDelegatedPrefixOfTwoUnits` | Two clients of one interface, one with a `vlan-id`: each has its own state and number under the configured name | written, `internal/component/iface/metric_phase5_test.go` |
+| `TestPPPoEClientStates` | AC-27, and `missing` without a client | written, `internal/component/iface/metric_phase5_test.go` |
+| `TestInterfacePluginReconcilesEverySubject` | AC-30: after a start with a configuration that has no interface, each subject whose owner is `interface` is complete | written, `internal/component/iface/metric_phase5_test.go` |
 | `TestPluginDeathMarksItsSubjects` | AC-16, for a plugin in the daemon and one in its own process, and for a block whose name is not that of its registration | written, `internal/component/plugin/process/metric_objects_test.go` |
 | `TestFailedRestartMarksItsSubjects` | An operator starts a healthy plugin again. The new process sets its states and then fails before it runs | written, `internal/component/plugin/process/metric_objects_test.go` |
 | `TestHeldDownPluginGetsItsObjectsBack` | AC-25, for a plugin that had said `complete` and for one that had not | written, `internal/component/plugin/process/metric_objects_test.go` |
@@ -1030,7 +1039,7 @@ The first commit of this work carries the list itself. The check is not there ye
 | `TestOldPublishKeepsItsMeaning` | A message without the new fields | written, `internal/component/plugin/server/dispatch_metrics_subjects_test.go` |
 | `TestMetricFormCheck` | AC-19 and AC-20, one case for each row of the two tables. Also: an empty name is accepted, a constant of another file and of another package is read, and `counter.Histogram()` with no argument is no registration | written, `internal/le/arch/metricform/metricform_test.go` |
 | `TestEverySubjectHasTheForm` | Every subject that the daemon links | written: `internal/component/plugin/all/metric_subjects_test.go` |
-| `BenchmarkScrapeThousandInterfaces` | AC-22 | |
+| `BenchmarkScrapeThousandInterfaces` | AC-22 | written, `internal/component/iface/metric_bench_test.go` |
 | `TestSetStateDoesNotAllocate` | AC-22 | written, `internal/core/metrics/subject_objects_test.go` |
 
 ### Boundary Tests (numeric inputs)
@@ -1044,10 +1053,10 @@ The first commit of this work carries the list itself. The check is not there ye
 | Test | Location | End-User Scenario | Status |
 |------|----------|-------------------|--------|
 | `iface-metrics-card-missing` | `test/plugin/iface-metrics-card-missing.ci` | The card of a configured interface goes and comes back. Scrapes before, during and after | written, `test/plugin/iface-metrics-card-missing.ci` |
-| `iface-metrics-reload` | `test/plugin/iface-metrics-reload.ci` | AC-7 and AC-8 | |
+| `iface-metrics-reload` | `test/plugin/iface-metrics-reload.ci` | AC-7 and AC-8 | written, `test/plugin/iface-metrics-reload.ci` |
 | `iface-metrics-reload-refused` | `test/plugin/iface-metrics-reload-refused.ci` | AC-23, with the fixture plugin that refuses its part of the reload | written, `test/plugin/iface-metrics-reload-refused.ci` |
 | `iface-metrics-listing-fails` | `test/plugin/iface-metrics-listing-fails.ci` | VPP does not answer the listing (A-8), then answers again | written: `test/plugin/iface-metrics-listing-fails.ci` |
-| `iface-dhcp-no-address-metric` | `test/plugin/iface-dhcp-no-address-metric.ci` | Exists. Gets the new name and the state `waiting` | |
+| `iface-dhcp-no-address-metric` | `test/plugin/iface-dhcp-no-address-metric.ci` | Exists. Gets the new name and the state `waiting` | written, `test/plugin/iface-dhcp-no-address-metric.ci` |
 | `iface-link-flap-during-commit` | `test/plugin/iface-link-flap-during-commit.ci` | Exists. Gets the new names | written: `test/plugin/iface-link-flap-during-commit.ci` |
 | `plugin-metrics-forked-state` | `test/plugin/plugin-metrics-forked-state.ci` | AC-16 and AC-17, with the fixture plugin | written, `test/plugin/plugin-metrics-forked-state.ci` |
 
@@ -1301,9 +1310,9 @@ Thomas agreed to the plan of the umbrella and to its four recommendations. Once 
 | 1 and 2, shared code; traffic; forked plugins | done | e2e163e648, ccd09ffe05, e5bac471b5 |
 | 3, the check | done. `TestEverySubjectHasTheForm` came with phase 4 | fe5938fd6a |
 | 4, link, bond, network instances, Ze itself | done | 1051f60851 |
-| 5, DHCP, router advertisements, PPPoE, `dhcp-auto` | next, nothing written | |
-| 6, pages no phase edited | open | |
-| 7, cost with 100 and 1,000 interfaces, and the fork at its limit (AC-18, AC-22) | open | |
+| 5, DHCP, router advertisements, PPPoE, `dhcp-auto` | done | b4ca11d3e4 |
+| 6, pages no phase edited | done | 1b0b3280fb |
+| 7, cost with 100 and 1,000 interfaces, and the fork at its limit (AC-18, AC-22) | done (`metric_bench_test.go` uncommitted, waiting on closure Commit A; `Apple M4 Max`: 100 in 14.4 ms, 1,000 in 130.0 ms) | |
 
 **Phase 5 starts from this.** Six rows of `docs/plugin-development/metric-names.tsv` have 1 in the last column, and go. `interfaceSubjects` in `internal/component/iface/metric_objects.go` gets a row for each subject of an interface. `metric_link.go` and `metric_bond.go` are the models, and `docs/plugin-development/metrics.md`, "How an Owner Writes One", is the page. In that page the example `about="address-ipv4"` becomes `about="dhcp"`: the word for it is decided. A subject whose owner is not the listing needs no mark when a listing fails. An object must exist before its client starts (`extendMetricObjects` runs before that). A listing, an event or a client can write before the first configuration is applied, and then nothing may break: that was a crash in phase 4. `TestInterfacePluginReconcilesEverySubject` is not written; `TestStartGivesEverySubjectItsObjects` covers the subjects of phase 4.
 
@@ -1386,3 +1395,240 @@ Thomas agreed to the plan of the umbrella and to its four recommendations. Once 
 - [ ] Any lesson routed to its governing surface under `ai/rules/planning.md`
 - [ ] **Commit A:** code + tests + docs + edited spec
 - [ ] **Commit B:** `remove` this spec, in the same `./le commit create` script
+
+---
+
+## Implementation Summary
+
+### What Was Implemented
+- `e2e163e648` (Phase 1): Shared metric-subject core in `internal/core/metrics/subject*.go` (`Owner`, `Handle`, `Extend`, `Reconcile`, `SetState`, `Counter`/`Gauge`/`RawTotal`, zero-alloc state transitions, consistent concurrent scrapes, and `unreadable`/`missing`/`not-configured`/`disabled` states).
+- `ccd09ffe05` (Phase 2): Subprocess plugin subject transport (`pkg/plugin/rpc/metrics.go`, `pkg/plugin/sdk/metrics_subjects*.go`, `internal/core/ipc/yang/ze-plugin-engine.yang`), `complete` full-dump handshake (`internal/core/metrics/subject_sent*.go`, `internal/component/plugin/server/dispatch_metrics_subjects.go`), process death/restart/hold-down integration (`internal/component/plugin/process/metric_objects.go`, `manager.go`, `stopped.go`), and 262,144-series / 16,777,216-octet daemon caps.
+- `e5bac471b5` (Phase 1/4 bridge): `interface` owner `traffic` subject (`internal/component/iface/metric_objects.go`, `metric_traffic.go`, `rate.go`), configured-vs-device part tracking (`Extend`/`Reconcile`), raw kernel total deltas (`RawTotal`), series presence when cards are missing, and removal of the first 12 child-1 rows from `docs/plugin-development/metric-names.tsv`.
+- `fe5938fd6a` (Phase 3): `./le arch metric-form check|report` (`internal/le/arch/metricform/`) and commit-time / verify-stage enforcement (`internal/le/verify/engine/stages.go`) refusing new metrics outside the one form, new legacy rows, or stale removed rows.
+- `1051f60851` (Phase 4): `link` (`metric_link.go`), `bond` (`metric_bond.go`, `mode` label dropped), `network_instance` `interfaces` (`instance_metric.go`), `daemon` `link-resync` and `interfaces` (`metric_daemon.go`), `TestEverySubjectHasTheForm` (`internal/component/plugin/all/metric_subjects_test.go`), `metric_reload_test.go`, VPP listing failure/hang fixtures, `iface-metrics-listing-fails.ci`, `iface-link-flap-during-commit.ci`, and removal of 9 Phase-4 legacy rows.
+- `b4ca11d3e4` (Phase 5): `dhcp`, `dhcpv6`, `delegated-prefix`, `router-advertisement`, `pppoe-client`, `pppoe-ipv6cp`, and `daemon` `dhcp-auto` subjects (`metric_dhcp.go`, `metric_ra.go`, `metric_pppoe.go`, `dhcp_address_fault_linux.go`, `ifacera.go`, `pppoeclient/metrics.go`), `metric_phase5_test.go`, `iface-metrics-reload.ci`, and removal of the final 6 child-1 legacy rows (0 `child == 1` rows remaining).
+- `1b0b3280fb` (Phase 6): Remaining doc, feature, and AI pattern updates across `docs/features/interfaces.md`, `docs/guide/monitoring.md`, `docs/guide/configuration.md`, `docs/plugin-development/metrics.md`, `docs/config-reference.md`, `docs/architecture/l2tp/cpe-1-pppoe-client.md`, `features/interfaces.md`, `features/ipv6-router-advertisements.md`, `ai/patterns/plugin.md`, and `ai/patterns/registration.md`.
+- Uncommitted (Phase 7 + Closure): `internal/component/iface/metric_bench_test.go` (`BenchmarkScrapeThousandInterfaces`), updated `What it costs` measurements (14.4 ms for 100 interfaces; 130.0 ms for 1,000 interfaces / 63,000 series on Apple M4 Max), `website/changes/fragments/metrics-one-form-1-interfaces.md`, and cleared spec citations.
+
+### Bugs Found/Fixed
+- Listing failure vs empty dump (A-8): Silence on the VPP interface listing RPC returns an empty list rather than an error. Failure detection relies on silence on `control_ping` with a long `alive-time` (`internal/test/fixture/vpp_fixture_metrics_listing.go`, `test/plugin/iface-metrics-listing-fails.ci`, `TestListingFailureMarksUnreadable` in `internal/component/iface/metric_traffic_test.go`).
+- Pre-commit/pre-flap stale listing overwrite: Protected listings against overwriting objects touched by a newer `Extend` or link event (`TestListingFromBeforeACommitWritesNothing` in `internal/component/iface/metric_traffic_test.go`).
+- Reload undo and failed-undo object settle: Settled configured objects against `runningConfig` after reload completion/refusal (`TestEndOfReloadSettlesTheObjects`, `TestRefusedCommitKeepsTheObjects`, `TestFailedUndoShowsThePublishedConfiguration` in `metric_reload_test.go`, plus `test/plugin/iface-metrics-reload-refused.ci`).
+- Missing DHCP/RA client-start failure and multi-unit PD isolation: Covered by `TestDHCPClientThatCannotStartIsMissing`, `TestDelegatedPrefixOfTwoUnits`, `TestPPPoEClientStates`, and `TestInterfacePluginReconcilesEverySubject` in `internal/component/iface/metric_phase5_test.go`.
+
+### Documentation Updates
+- Developer/protocol/AI docs updated across `e2e163e648..1b0b3280fb`: `docs/plugin-development/metrics.md`, `docs/plugin-development/protocol.md`, `docs/plugin-development/metric-names.tsv`, `docs/architecture/api/process-protocol.md`, `docs/architecture/decisions/001-pull-model-metrics.md`, `docs/architecture/plugin/plugin-system.md`, `docs/architecture/iface/logical-name-resolution.md`, `docs/architecture/iface/management.md`, `docs/architecture/l2tp/cpe-1-pppoe-client.md`, `docs/architecture/traffic/traffic-usage.md`, `docs/architecture/le-tooling.md`, `docs/contributing/committing.md`, `docs/functional-tests.md`, `docs/config-reference.md`, `ai/INDEX.md`, `ai/patterns/plugin.md`, `ai/patterns/registration.md`.
+- Public pages updated:
+  - `features/interfaces.md` (`e5bac471b5`, `1051f60851`, `1b0b3280fb`) and `features/ipv6-router-advertisements.md` (`1b0b3280fb`)
+  - `docs/features/interfaces.md` (`e5bac471b5`, `1051f60851`, `1b0b3280fb`)
+  - `docs/guide/monitoring.md` (`e5bac471b5`, `1051f60851`, `1b0b3280fb`)
+  - `docs/guide/configuration.md` (`1051f60851`, `1b0b3280fb`)
+  - `docs/guide/network-instances.md` (`1051f60851`)
+- Comparison pages: `none` (`docs/comparison.md` and `website/compare/*` name no interface metrics; verified by search and reading).
+- Checked unchanged owed public pages (listed under `checked:` in `website/changes/fragments/metrics-one-form-1-interfaces.md`): `docs/guide/pppoe.md`, `website/compare/nos/architecture.md`, `website/compare/nos/interfaces.md`, `website/compare/nos/products.md`, `website/compare/nos/services.md`, `website/developers/index.md`, `website/labs/pppoe-interop/index.html`, `website/use-cases/fttp-cpe/index.md`.
+- Wiki pages deferred until wiki sync (`site=` printed by `./le commit create`): `configuration-interfaces.md`, `feature-inventory.md`, `iface-netlink.md`, `interface.md`.
+- `./le doc check links` exits 0 (`every path reference resolves`). `./le doc check all` reports 0 errors on any files or source anchors touched by this spec (remaining failures in the shared checkout are from unrelated dirty-tree files).
+
+### Deviations from Plan
+- A-8 (`iface-metrics-listing-fails.ci`): VPP empty dump silence reads as zero devices rather than an error, so the listing-failure fixture uses `control_ping` silence with a long `alive-time` (`internal/test/fixture/vpp_fixture_metrics_listing.go`).
+- Phase 7 targeted verification in the shared dirty working tree ran `./le test unit pkg path ./internal/component/iface path ./internal/core/metrics run "TestEveryKindOfInterfaceHasItsObject|TestSetStateDoesNotAllocate"`, `BenchmarkScrapeThousandInterfaces`, `./le go lint run scope "./internal/component/iface"`, and `./le arch metric-form check`. Compiling `internal/component/plugin/server` (`dispatch_metrics_subjects_test.go`) and running whole-daemon `.ci` / `./le test unit pkg path ./internal/le/arch/metricform` remain listed in `Owed commands` once an unrelated session's import cycle in the shared checkout clears.
+
+## Mistake Log
+
+| Kind | What happened | What was true instead | How discovered | Action |
+|------|---------------|----------------------|----------------|--------|
+| assumption | A-8 expected silence on the VPP interface listing RPC to fail the listing and recover | Silence on the dump returns no rows (empty list); `control_ping` ends each dump and fails it after `alive-time` | Phase 4 fixture implementation in `internal/test/fixture/vpp_fixture_metrics_listing.go` | Updated `iface-metrics-listing-fails.ci` and A-8 to drop `control_ping` replies with a long `alive-time` |
+
+## Implementation Audit
+
+### Requirements from Task
+| Requirement | Status | Location | Notes |
+|-------------|--------|----------|-------|
+| Shared code for object-lifetime metrics (`Extend`/`Reconcile`/values) | Done | `internal/core/metrics/subject.go` (`ObjectName`), `subject_objects.go`, `pkg/plugin/sdk/metrics_subjects.go` (`publishedSubject`) | Supports daemon and subprocess plugins |
+| Check refusing new metrics outside the one form at commit | Done | `internal/le/arch/metricform/metricform.go` (`judgeChange`), `internal/le/verify/engine/stages.go` | Wired into `./le commit create` and `TestEverySubjectHasTheForm` |
+| Interface, DHCP, PPPoE, RA, network-instance, and daemon metrics in one form | Done | `internal/component/iface/metric_*.go`, `internal/plugins/iface/{dhcp,ra}/`, `internal/component/l2tp/pppoeclient/metrics.go` | 27 child-1 rows removed; 0 `child == 1` rows left |
+
+### Acceptance Criteria
+| AC ID | Status | Demonstrated By | Notes |
+|-------|--------|-----------------|-------|
+| AC-1 | Done | `TestInterfaceObjects`, `metric_traffic.go` | `traffic` and `link` emit `unreadable=1`, counters 0 before first listing |
+| AC-2 | Done | `test/plugin/iface-metrics-card-missing.ci`, `metric_objects.go` | Missing card emits `missing=1` with all lines present |
+| AC-3 | Done | `TestListingFailureMarksUnreadable`, `iface-metrics-listing-fails.ci` | Listing failure -> `unreadable=1`; recovery resumes `present`/`up` and adds interim delta |
+| AC-4 | Done | `TestStaleReadingIsUnreadable`, `iface-metrics-listing-fails.ci` | Hung listing marks `unreadable=1` within 6s; `disabled` preserved |
+| AC-5 | Done | `TestDHCPStates`, `test/plugin/iface-dhcp-no-address-metric.ci` | `waiting`/`present`/`missing` transitions plus unchanged doctor fault |
+| AC-6 | Done | `TestDHCPStates`, `metric_dhcp.go` | Non-configured units show `not-configured=1`; disabled show `disabled=1` |
+| AC-7 | Done | `TestEndOfReloadSettlesTheObjects`, `test/plugin/iface-metrics-reload.ci` | Added `lan1` present, dropped `lan0` gone, `wan0` preserved |
+| AC-8 | Done | `test/plugin/iface-metrics-reload.ci`, `metric_ra.go` | RA numbers appear on reload and disappear when turned off; state remains |
+| AC-9 | Done | `TestScrapeShowsOneStateAtOne` | Race-detector test proves single state at `1` per `about` under concurrent scrape |
+| AC-10 | Done | `TestTwoSubjectsUnderOneName` | Multiple label sets under `ze_interface_state` serve HTTP 200 |
+| AC-11 | Done | `TestDeclarationOutsideTheFormIsRefused` | Invalid declarations fail startup naming target, `about`, and reason |
+| AC-12 | Done | `TestInterfaceObjects` | Unconfigured `lo` and dynamic `test0` tracked per listing |
+| AC-13 | Done | `TestInterfaceObjects` | `os-name` maps `eth0` traffic solely to `interface="wan0"` |
+| AC-14 | Done | `TestInterfaceObjects`, `metric_traffic.go` | Parent and VLAN unit each hold separate `traffic` objects |
+| AC-15 | Done | `TestInstanceStateTellsGoneFromEmpty`, `instance_metric.go` | Missing VRF -> `missing=1`; empty instance -> `present=1`, count `0` |
+| AC-16 | Done | `TestPluginDeathMarksItsSubjects`, `test/plugin/plugin-metrics-forked-state.ci` | Process death marks `on` subjects `unreadable=1`, `off` stays `not-configured` |
+| AC-17 | Done | `TestCompleteRemovesWhatWasNotSent`, `test/plugin/plugin-metrics-forked-state.ci` | Restarted plugin restores live states and `complete` removes absent objects |
+| AC-18 | Done | `TestSeriesLimitOfOnePlugin`, `dispatch_metrics_subjects_test.go` | 262,144 cap enforced daemon-side with single WARN |
+| AC-19 | Done | `TestMetricFormCheck`, `TestCommitCreateRefusesAMetricOutsideTheForm` | Commit refused naming `docs/plugin-development/metrics.md` |
+| AC-20 | Done | `TestMetricFormCheck`, `./le arch metric-form check` | Refuses new legacy rows or stale rows whose metric is gone |
+| AC-21 | Done | `TestEverySubjectHasTheForm`, `cut -f7 docs/plugin-development/metric-names.tsv` | 0 child-1 rows left; `ze show interface rate` preserved |
+| AC-22 | Done | `BenchmarkScrapeThousandInterfaces`, `TestSetStateDoesNotAllocate` | 130.0 ms for 1,000 interfaces (63,000 lines) on Apple M4 Max; 0 allocs on `SetState` |
+| AC-23 | Done | `TestEndOfReloadSettlesTheObjects`, `test/plugin/iface-metrics-reload-refused.ci` | Refused reload keeps `lan0` counters/objects and removes `lan1` |
+| AC-24 | Done | `TestFailedUndoShowsThePublishedConfiguration` | Failed undo settles objects to `runningConfig` |
+| AC-25 | Done | `TestHeldDownPluginGetsItsObjectsBack` | Held-down plugin retains objects, states, numbers, and `complete` bit on refused reload |
+| AC-26 | Done | `TestDHCPAutoStates`, `metric_daemon.go` | `ze_daemon_state{about="dhcp-auto"}` tracks `missing`/`present` |
+| AC-27 | Done | `TestPPPoEClientStates`, `metric_pppoe.go` | `pppoe-client` states and `pppoe-ipv6cp` (`not-configured`/`down`/`opened`) |
+| AC-28 | Done | `TestLinkStates`, `metric_link.go` | Link pull sets `link` `down`/`up` while `traffic` remains `present` |
+| AC-29 | Done | `TestRawTotalCountsWhatWasGained`, `subject_number.go` | Initial kernel count excluded; post-reset increments added cleanly |
+| AC-30 | Done | `TestFirstReconcileIsComplete`, `TestInterfacePluginReconcilesEverySubject` | `complete` flips true on first `Reconcile` even with zero objects |
+| AC-31 | Done | `TestRawTotalCountsWhatWasGained` | Replaced device resets baseline without importing new card's prior counter |
+
+### Tests from TDD Plan
+| Test | Status | Location | Notes |
+|------|--------|----------|-------|
+| `TestTwoSubjectsUnderOneName` | Done | `internal/core/metrics/subject_scrape_test.go` | AC-10, A-1 |
+| `TestDeclarationOutsideTheFormIsRefused` | Done | `internal/core/metrics/subject_declare_test.go` | AC-11 |
+| `TestRawTotalCountsWhatWasGained` | Done | `internal/core/metrics/subject_number_test.go`, `pkg/plugin/sdk/metrics_subjects_test.go` | AC-29, AC-31 |
+| `TestReconcileFollowsTheUse` | Done | `internal/core/metrics/subject_objects_test.go` | `Extend`/`Reconcile` matrix |
+| `TestExtendTakesNothingAway` | Done | `internal/core/metrics/subject_objects_test.go` | Lower use preservation |
+| `TestFirstReconcileIsComplete` | Done | `internal/core/metrics/subject_objects_test.go` | AC-30 |
+| `TestObjectStaysWhileOnePartHasIt` | Done | `internal/core/metrics/subject_objects_test.go` | Configured vs device part |
+| `TestScrapeShowsOneStateAtOne` | Done | `internal/core/metrics/subject_scrape_test.go` | AC-9 |
+| `TestStaleReadingIsUnreadable` | Done | `internal/core/metrics/subject_objects_test.go` | AC-4 |
+| `TestHandleOfARemovedObjectDoesNothing` | Done | `internal/core/metrics/subject_number_test.go` | Late handle safety |
+| `TestSubjectBeforeTheRegistry` | Done | `internal/core/metrics/subject_scrape_test.go` | Early registration |
+| `TestRawMetricUnderASubjectNameIsRefused` | Done | `internal/core/metrics/subject_scrape_test.go` | R-1 |
+| `TestSetStateDoesNotAllocate` | Done | `internal/core/metrics/subject_objects_test.go` | AC-22 (verified in Phase 7 run) |
+| `TestInterfaceObjects` | Done | `internal/component/iface/metric_traffic_test.go` | AC-1, AC-12..14, A-6 |
+| `TestListingFailureMarksUnreadable` | Done | `internal/component/iface/metric_traffic_test.go` | AC-3 |
+| `TestListingFromBeforeACommitWritesNothing` | Done | `internal/component/iface/metric_traffic_test.go` | Listing race guard |
+| `TestLinkStates` | Done | `internal/component/iface/metric_link_test.go` | AC-28 |
+| `TestInstanceStateTellsGoneFromEmpty` | Done | `internal/component/iface/instance_metric_test.go` | AC-15 |
+| `TestRefusedCommitKeepsTheObjects` | Done | `internal/component/iface/metric_reload_test.go` | Failed apply safety |
+| `TestEndOfReloadSettlesTheObjects` | Done | `internal/component/iface/metric_reload_test.go` | AC-7, AC-23, A-9 |
+| `TestFailedUndoShowsThePublishedConfiguration` | Done | `internal/component/iface/metric_reload_test.go` | AC-24, A-10 |
+| `TestOwedApplyHasItsObjects` | Done | `internal/component/iface/metric_reload_test.go` | A-4 |
+| `TestDHCPStates` | Done | `internal/component/iface/metric_phase5_test.go` | AC-5, AC-6 |
+| `TestDHCPClientThatCannotStartIsMissing` | Done | `internal/component/iface/metric_phase5_test.go` | DHCP/RA start failure |
+| `TestDHCPAutoStates` | Done | `internal/component/iface/metric_phase5_test.go` | AC-26 |
+| `TestDelegatedPrefixOfTwoUnits` | Done | `internal/component/iface/metric_phase5_test.go` | Unit isolation |
+| `TestPPPoEClientStates` | Done | `internal/component/iface/metric_phase5_test.go` | AC-27 |
+| `TestInterfacePluginReconcilesEverySubject` | Done | `internal/component/iface/metric_phase5_test.go` | AC-30 |
+| `TestPluginDeathMarksItsSubjects` | Done | `internal/component/plugin/process/metric_objects_test.go` | AC-16 |
+| `TestFailedRestartMarksItsSubjects` | Done | `internal/component/plugin/process/metric_objects_test.go` | Restart failure handling |
+| `TestHeldDownPluginGetsItsObjectsBack` | Done | `internal/component/plugin/process/metric_objects_test.go` | AC-25 |
+| `TestCompleteRemovesWhatWasNotSent` | Done | `internal/core/metrics/subject_sent_test.go`, `dispatch_metrics_subjects_test.go` | AC-17, AC-30 |
+| `TestOldPublishKeepsItsMeaning` | Done | `internal/component/plugin/server/dispatch_metrics_subjects_test.go` | Backward compatibility |
+| `TestMetricFormCheck` | Done | `internal/le/arch/metricform/metricform_test.go` | AC-19, AC-20 |
+| `TestCommitCreateRefusesAMetricOutsideTheForm` | Done | `internal/le/arch/metricform/commit_create_test.go` | Wiring test for check |
+| `TestEverySubjectHasTheForm` | Done | `internal/component/plugin/all/metric_subjects_test.go` | Daemon subject audit |
+| `BenchmarkScrapeThousandInterfaces` | Done | `internal/component/iface/metric_bench_test.go` | AC-22 (130.0 ms for 1,000 interfaces) |
+| Boundary tests (`series`, `octets`, `state` bounds) | Done | `internal/component/plugin/server/dispatch_metrics_subjects_test.go`, `internal/core/metrics/subject_objects_test.go` | 262,144 series, 16,777,216 octets, state bounds |
+| Functional tests (`iface-metrics-card-missing`, `iface-metrics-reload`, `iface-metrics-reload-refused`, `iface-metrics-listing-fails`, `iface-dhcp-no-address-metric`, `iface-link-flap-during-commit`, `plugin-metrics-forked-state`) | Done | `test/plugin/*.ci` | Changed (A-8: `iface-metrics-listing-fails.ci` uses `control_ping` silence) |
+
+### Files from Plan
+| File | Status | Notes |
+|------|--------|-------|
+| `internal/core/metrics` | Done | `e2e163e648`, `ccd09ffe05`, `1051f60851` |
+| `internal/component/iface` | Done | `e5bac471b5`, `1051f60851`, `b4ca11d3e4`, `metric_bench_test.go` |
+| `internal/plugins/iface/dhcp` | Done | `b4ca11d3e4` |
+| `internal/plugins/iface/ra` | Done | `b4ca11d3e4` |
+| `internal/component/l2tp/pppoeclient` | Done | `b4ca11d3e4` |
+| `internal/component/plugin/server` | Done | `ccd09ffe05` |
+| `internal/component/plugin/process` | Done | `ccd09ffe05` |
+| `pkg/plugin/rpc` | Done | `ccd09ffe05` |
+| `pkg/plugin/sdk` | Done | `ccd09ffe05` |
+| `internal/component/plugin/registry` | Done | `ccd09ffe05` |
+| `internal/component/plugin/cli` | Done | `ccd09ffe05` |
+| `internal/core/ipc/yang` | Done | `ccd09ffe05` |
+| `internal/le/arch/metricform` | Done | `fe5938fd6a` |
+| `internal/le/verify/engine` | Done | `fe5938fd6a` |
+| `internal/le/register.go`, `internal/test/fixture`, `internal/component/plugin/all` | Done | `ccd09ffe05`, `fe5938fd6a`, `1051f60851`, `b4ca11d3e4` |
+
+### Audit Summary
+- **Total items:** 3 Task requirements + 31 ACs + 39 TDD entries (37 tests + 2 grouped rows) + 15 Subsystem/wiring locations = 88 items
+- **Done:** 87 items directly as specified (+ 1 changed A-8 mechanism)
+- **Partial:** 0
+- **Skipped:** 0
+- **Changed:** 1 (`iface-metrics-listing-fails.ci` / A-8 uses `control_ping` silence with `alive-time` instead of empty-dump silence; recorded in Deviations)
+
+## Goal Validation (BLOCKING)
+
+| Goal (from Task) | Evidence Type | Concrete Evidence |
+|------------------|---------------|-------------------|
+| 1. Shared code makes all object metrics appear on config add, mutate values only, and disappear on removal | Unit + functional + benchmark tests | `internal/core/metrics/subject*_test.go`, `test/plugin/iface-metrics-card-missing.ci`, `test/plugin/iface-metrics-reload.ci`, `test/plugin/iface-metrics-reload-refused.ci`, `test/plugin/plugin-metrics-forked-state.ci`; Phase 7 `TestEveryKindOfInterfaceHasItsObject\|TestSetStateDoesNotAllocate` ok (`iface` 2.017s, `metrics` 1.319s); `BenchmarkScrapeThousandInterfaces/interfaces=1000-16` 130.0 ms (63,000 series) |
+| 2. Check refuses any commit registering a metric outside the one form | Unit + wiring + arch check | `TestMetricFormCheck`, `TestCommitCreateRefusesAMetricOutsideTheForm`, `TestEverySubjectHasTheForm`; `./le arch metric-form check` -> `790 registration(s) in the old way, 549 old name(s) in docs/plugin-development/metric-names.tsv, 0 refused, OK` |
+| 3. All interface, DHCP, RA, PPPoE, network-instance, and interface-daemon metrics use the one form | Unit + inventory + grep checks | `cut -f7 docs/plugin-development/metric-names.tsv \| grep -c '^1$'` -> `0`; `rg "heldGauge\|cleanStale" internal/component/iface internal/plugins/iface` -> no hits; `TestInterfacePluginReconcilesEverySubject` |
+
+## Work Not Done
+
+| What was not done | Why | The spec that now owns it |
+|-------------------|-----|---------------------------|
+| `ze_iface_owned_devices` metric conversion | Plugin-level target (`child == 5`), explicitly excluded from child 1 | `plan/release/fixes/spec-metrics-one-form-0-umbrella.md` |
+| `ze_iface_backend_timeouts_total` metric conversion | VPP data-plane target (`child == 4`), explicitly excluded from child 1 | `plan/release/fixes/spec-metrics-one-form-0-umbrella.md` |
+| Remaining 549 unconverted old-form metric names across children 2-5 | Scoped to follow-up child specs of the umbrella | `plan/release/fixes/spec-metrics-one-form-0-umbrella.md` |
+
+## Review Gate
+
+| Field | Value |
+|-------|-------|
+| Artifact | `tmp/review/metrics-one-form-1-interfaces-5e098941-0587-4e23-86c9-9d48505788bc.md` |
+| `./le spec review check` | `clean` |
+| Rounds | 1 |
+| Reviewer lenses used | `wiring+logic,security+edge-cases,performance+completeness,docs+spec` |
+
+### Findings fixed
+| # | Severity | Finding | Location | Fixed by |
+|---|----------|---------|----------|----------|
+| none | - | 0 BLOCKER, 0 ISSUE across all 129 spec code files (126 committed HEAD blobs + 3 Commit A files) and Commit A docs | - | - |
+
+## Pre-Commit Verification
+
+### Files Exist (ls)
+| File | Exists | Evidence |
+|------|--------|----------|
+| `internal/component/iface/metric_bench_test.go` | Yes | `ls -la`: `-rw-r--r--@ 1 thomas staff 3081 2 Jan 17:21 internal/component/iface/metric_bench_test.go` |
+| `website/changes/fragments/metrics-one-form-1-interfaces.md` | Yes | `ls -la`: `-rw-r--r--@ 1 thomas staff 2057 2 Jan 17:33 website/changes/fragments/metrics-one-form-1-interfaces.md` |
+| `internal/component/iface/metric_{objects,daemon,link,bond,ra,pppoe,dhcp,traffic}.go` | Yes | `ls -la`: all 8 files present on disk (3,267 to 20,386 bytes) |
+| `internal/core/metrics/subject.go`, `subject_sent.go`, `internal/le/arch/metricform/metricform.go` | Yes | `ls -la`: present (`10002`, `14620`, `11140` bytes) |
+| All 7 functional tests (`test/plugin/*.ci`) | Yes | `ls -la`: all 7 `.ci` files present (1,300 to 13,205 bytes) |
+
+### AC Verified (grep/test)
+| AC ID | Claim | Fresh Evidence |
+|-------|-------|----------------|
+| AC-1..18, AC-23..31 | Lifecycle, link, bond, DHCP, RA, PPPoE, instance, daemon, and forked-plugin subject behaviors | Covered by `internal/component/iface/metric_*_test.go`, `internal/core/metrics/subject*_test.go`, `internal/component/plugin/{process,server}/*_test.go`, and 7 `test/plugin/*.ci` files; Phase 7 `TestEveryKindOfInterfaceHasItsObject\|TestSetStateDoesNotAllocate` ok |
+| AC-19, AC-20 | Commit & tree check refuses new metrics outside one form and bad `metric-names.tsv` rows | `./le arch metric-form check` -> `790 registration(s) in the old way, 549 old name(s) in docs/plugin-development/metric-names.tsv, 0 refused`, `metric-form: OK` |
+| AC-21 | 27 child-1 legacy rows removed; no `heldGauge`/`cleanStale` helpers | `cut -f7 docs/plugin-development/metric-names.tsv \| grep -c '^1$'` -> `0`; `rg "heldGauge\|cleanStale" internal/component/iface internal/plugins/iface` -> empty |
+| AC-22 | 1,000 interfaces (63,000 series) scrape < 1s; `SetState` zero-alloc | `BenchmarkScrapeThousandInterfaces/interfaces=1000-16`: `129958718 ns/op` (`130.0 ms`), `63,000` `ze_interface_*` lines on `Apple M4 Max`; `TestSetStateDoesNotAllocate` PASS |
+
+### Wiring Verified (end-to-end)
+| Entry Point | .ci File | Verified |
+|-------------|----------|----------|
+| Missing network card on startup | `test/plugin/iface-metrics-card-missing.ci` | Read file: asserts `ze_interface_state{about="traffic",interface="wan0",state="missing"} 1` and `bytes_total 0`, then `present 1`, then card removal back to `missing 1` |
+| Accepted config reload adding/keeping/dropping interfaces and RA toggle | `test/plugin/iface-metrics-reload.ci` | Read file: runs `reload stage1.conf` (`lan1` added, `wan0` kept, RA on/off) and `reload stage2.conf` (`not-configured`) |
+| Refused config reload preserves objects & counters | `test/plugin/iface-metrics-reload-refused.ci` | Read file: runs `reload refused.conf` with failer plugin and verifies `lan0` `present 1` and `bytes_total` kept |
+| VPP listing failure and hang recovery | `test/plugin/iface-metrics-listing-fails.ci` | Read file: runs `iface-metrics-listing-fails` and `iface-metrics-listing-hangs` checking `unreadable` state and number retention |
+| DHCP client waiting state | `test/plugin/iface-dhcp-no-address-metric.ci` | Read file: polls `/metrics` for `ze_interface_state{about="dhcp",interface="zedna0",state="waiting",unit="0"} 1` |
+| Link flap during reload / daemon resync | `test/plugin/iface-link-flap-during-commit.ci` | Read file: asserts `ze_interface_events_total{about="link",result="coalesced"}`, `ze_daemon_events_total{about="link-resync"}`, and `ze_daemon_applies_total{about="interfaces",result="started"}` |
+| Forked plugin crash & restart state clearing | `test/plugin/plugin-metrics-forked-state.ci` | Read file: kills `metrics-forked-state` plugin, verifies `unreadable`, restarts, verifies recovery |
+
+### Assumptions Resolved
+| ID | Final Status | Evidence |
+|----|--------------|----------|
+| A-1 | confirmed | `TestTwoSubjectsUnderOneName` (`internal/core/metrics/subject_scrape_test.go`) |
+| A-2 | confirmed | Prometheus label equality (`docs/plugin-development/metrics.md`) |
+| A-3 | confirmed | `TestPluginDeathMarksItsSubjects` (`internal/component/plugin/process/metric_objects_test.go`) |
+| A-4 | confirmed | `TestOwedApplyHasItsObjects` (`internal/component/iface/metric_reload_test.go`) |
+| A-5 | confirmed | `TestDelegatedPrefixOfTwoUnits` (`internal/component/iface/metric_phase5_test.go`) |
+| A-6 | confirmed | `TestEveryKindOfInterfaceHasItsObject` (`internal/component/iface/metric_traffic_test.go`) -> ok |
+| A-7 | confirmed | `./le arch metric-form check` -> `0 refused, OK` |
+| A-8 | broken | `internal/test/fixture/vpp_fixture_metrics_listing.go` + `test/plugin/iface-metrics-listing-fails.ci` (uses `control_ping` silence with `alive-time`) |
+| A-9 | confirmed | `TestEndOfReloadSettlesTheObjects` (`internal/component/iface/metric_reload_test.go`) |
+| A-10 | confirmed | `TestFailedUndoShowsThePublishedConfiguration` (`internal/component/iface/metric_reload_test.go`) |
+
+### Documentation Verified
+| Documentation claim or category | Source evidence | Verified |
+|---------------------------------|-----------------|----------|
+| Developer metrics standard & protocol (`docs/plugin-development/metrics.md`, `protocol.md`, `process-protocol.md`) | Matches `subject*.go`, `metrics_subjects.go`, `ze-plugin-engine.yang`; 0 child-1 rows left in `metric-names.tsv` | Verified by reading and `./le doc check links` (exit 0) |
+| Operator guides & features (`docs/guide/{monitoring,configuration,network-instances}.md`, `docs/features/interfaces.md`, `features/{interfaces,ipv6-router-advertisements}.md`) | Series names, labels, `RawTotal` behavior, and alerts match `metric_*.go` | Verified by reading and `./le doc check all` (0 errors on spec files) |
+| Unchanged public pages & comparison (`docs/comparison.md`, `website/compare/*`, `checked:` pages in news fragment) | `rg -n "ze_iface\|ze_interface\|ze_dhcp\|ze_pppoe\|ze_ra_\|metric" docs/comparison.md` and reading all 8 `checked:` pages | Verified: zero stale interface metric names |

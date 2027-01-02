@@ -38,7 +38,7 @@ After the review, another spec gave the two metrics of the drift checks the form
 
 | Child | Spec | Rows | What it does |
 |-------|------|------|--------------|
-| 1 | `plan/release/fixes/spec-metrics-one-form-1-interfaces.md` | 27 | The shared code, the check at commit, the interfaces with DHCP and the PPPoE client, the network instances |
+| 1 | `spec-metrics-one-form-1-interfaces` (closed) | 27 | The shared code, the check at commit, the interfaces with DHCP and the PPPoE client, the network instances |
 | 2 | BGP peers and routes | 126 | The BGP engine and its plugins |
 | 3 | IPsec tunnels, OSPF and IS-IS | 144 | 16, 97 and 31. The list of interfaces for the features that do not know them all ("An interface that a plugin does not name") |
 | 4 | VPP | 34 | VPP with its FIB writer, and `ze_iface_backend_timeouts_total` |
@@ -265,7 +265,7 @@ One subject of the list has two lists of labels under one `about`: `ze_service_r
 | Mechanism | Where (file + symbol, or page + section) | What it does today | This spec (extends, replaces, or does not apply, with the reason) |
 |-----------|------------------------------------------|--------------------|-------------------------------------------------------------------|
 | Push-model registry | `internal/core/metrics/metrics.go` `Registry` | Creates a metric by name | Extends, in child 1. The table there has each mechanism and what it lacks |
-| The word that a plugin has sent all objects | `plan/release/fixes/spec-metrics-one-form-1-interfaces.md`, "A plugin in its own process", `complete` | Child 1 removes with it the objects that left while the plugin was dead | Extends, in child 3: it also tells `not-configured` from `unreadable` |
+| The word that a plugin has sent all objects | `docs/plugin-development/metrics.md` and `docs/plugin-development/protocol.md` (`complete`, closed in `spec-metrics-one-form-1-interfaces`) | Child 1 removes with it the objects that left while the plugin was dead | Extends, in child 3: it also tells `not-configured` from `unreadable` |
 | The plugins that the configuration asks for | `internal/component/plugin/server/startup.go` `startupSelectedPhases`, `internal/component/plugin/process/manager.go` `ConfiguredConfigs` | The first knows all of them at the start, the second from the phase of each one on | Extends, in child 3: both tell the shared code, which imports neither |
 | Whether the configuration asks for a component | `internal/component/plugin/runningconfig/runningconfig.go` `Asks` | Judges the running configuration, and the written one when the start left something out | Extends, in child 3: it decides between `not-configured` and `unreadable` for a plugin that said nothing |
 | The names of an interface | `internal/component/iface/resolve.go` `selectedDeviceFor` | Finds the device of a name | Extends, in child 3: the list of interfaces carries the same names, in the same order of choice |
@@ -486,7 +486,7 @@ none
 
 ## Implementation Steps
 
-1. **Phase: child 1** -- `plan/release/fixes/spec-metrics-one-form-1-interfaces.md`
+1. **Phase: child 1** -- `spec-metrics-one-form-1-interfaces` (closed)
 2. **Phase: child 2** -- write its spec, then build it
 3. **Phase: child 3** -- the same. It builds the list of interfaces first, with the three tests of that part, and then converts its rows
 4. **Phase: child 4** -- the same

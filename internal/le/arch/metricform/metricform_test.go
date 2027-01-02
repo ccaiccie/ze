@@ -1,8 +1,7 @@
 // VALIDATES: a commit, and the whole tree, are refused for a metric registered
 // by its whole name that the list of old names does not hold, for a new row of
 // that list, and for a row whose metric is gone; and they are accepted for what
-// the form allows (AC-19 and AC-20 of
-// plan/release/fixes/spec-metrics-one-form-1-interfaces.md). Method: fixture
+// the form allows (AC-19 and AC-20 of spec-metrics-one-form-1-interfaces). Method: fixture
 // checkouts, judged by the function that the commit runs and by the one that
 // the command runs.
 // PREVENTS: a metric outside the one form of Ze, and a list that no longer says
