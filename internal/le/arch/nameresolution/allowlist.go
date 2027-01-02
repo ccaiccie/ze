@@ -106,6 +106,11 @@ var shippedAllowlist = []AllowEntry{
 		Reason: "dials the local gokrazy management Unix domain socket (\"unix\")",
 	},
 	{
+		Path:   "internal/component/ike/dataplane/rules_sign_linux.go",
+		Symbol: symNetDialer,
+		Reason: "dials a local abstract Unix domain socket (\"unix\") to identify the holder of the IPsec rules sign",
+	},
+	{
 		Path:   "internal/component/vpp/trace_linux.go",
 		Symbol: symNetDialer,
 		Reason: "dials the local VPP CLI Unix domain socket (\"unix\")",
