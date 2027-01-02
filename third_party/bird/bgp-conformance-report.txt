@@ -1,0 +1,94 @@
+Subject: A few BGP edge-case observations from RFC conformance testing (checked against master)
+
+Hi everyone,
+
+While working on Ze with Gemini Neon, we built an RFC-only BGP conformance
+tester and have been running it against BIRD (and FRR) to sanity-check our
+tester against established implementations and catch false positives on our
+side. We ran it against BIRD 3.4.1 (55eefb619e) and checked the corresponding
+paths on master (d087f23419). We noticed five small edge cases that still look
+present on master and thought I'd share them here in case any of them are
+unintended:
+
+1. Duplicate Large Communities forwarded without deduplication
+   When an eBGP peer sends a LARGE_COMMUNITY attribute (type 32, flags=0xc0,
+   length 24) containing two identical 65002:1:2 entries, BIRD propagates both
+   copies to another eBGP peer rather than removing the duplicate. On master,
+   bgp_export_large_community() (proto/bgp/attrs.c) calls lc_set_sort()
+   (nest/a-set.c), which sorts the list via qsort() without deduplicating
+   identical entries.
+
+   RFC 8092 §3:
+   "Duplicate BGP Large Community values MUST NOT be transmitted. A receiving
+   speaker MUST silently remove redundant BGP Large Community values from a BGP
+   Large Community attribute."
+
+   RFC 8092 §6:
+   "A BGP Large Communities attribute SHALL NOT be considered malformed due to
+   presence of duplicate Large Community values."
+
+2. 20-byte KEEPALIVE accepted in Established
+   After reaching Established, sending a 20-byte KEEPALIVE (Length=20, Type=4,
+   one trailing 0x00 byte) leaves the session open instead of sending
+   NOTIFICATION 1/2 (Bad Message Length). On master, bgp_rx_packet()
+   (proto/bgp/packets.c) passes PKT_KEEPALIVE straight to bgp_rx_keepalive(conn)
+   without checking that len == BGP_HEADER_LENGTH (19).
+
+   RFC 4271 §4.4:
+   "A KEEPALIVE message consists of only the message header and has a length of
+   19 octets."
+
+   RFC 4271 §6.1:
+   "If at least one of the following is true: ... if the Length field of a
+   KEEPALIVE message is not equal to 19 ... then the Error Subcode MUST be set
+   to Bad Message Length. The Data field MUST contain the erroneous Length
+   field."
+
+3. KEEPALIVE interval dipping under 1/sec with a 3-second Hold Time
+   With a negotiated Hold Time of 3 seconds (1-second keepalive interval),
+   periodic KEEPALIVEs occasionally arrive ~765-805 ms apart. On master,
+   bgp_start_timer() (proto/bgp/bgp.c) subtracts up to 25% jitter
+   (time - brandom() % ((time / 4) + 1)) without clamping the 1-second keepalive
+   interval at 1 second.
+
+   RFC 4271 §4.4:
+   "KEEPALIVE messages MUST NOT be sent more frequently than one per second."
+
+4. Unrecognized well-known attribute handled as treat-as-withdraw instead of 3/2
+   An UPDATE carrying an unknown well-known attribute (flags=0x40, type 250,
+   length 2) is handled via WITHDRAW in bgp_decode_attr() (proto/bgp/attrs.c,
+   logged as conflicting flags) rather than resetting the session with
+   NOTIFICATION 3/2 (Unrecognized Well-known Attribute). Mentioning this one in
+   case it isn't an intentional RFC 7606 hardening choice.
+
+   RFC 4271 §6.3:
+   "If any of the well-known mandatory attributes are not recognized, then the
+   Error Subcode MUST be set to Unrecognized Well-known Attribute. The Data
+   field MUST contain the unrecognized attribute (type, length, and value)."
+
+   (RFC 7606 §3(c) revises Attribute Flags errors for recognized attributes and
+   §3(d) revises missing well-known mandatory attributes, without downgrading
+   Unrecognized Well-known Attribute to treat-as-withdraw.)
+
+5. iBGP route with an unresolvable NEXT_HOP exported to eBGP
+   In a minimal setup with only the peer subnet connected (no default route,
+   import all; export all;), an iBGP peer announced 203.0.113.32/29 with
+   NEXT_HOP=203.0.113.254 (unreachable in master4), and BIRD re-advertised it
+   to an eBGP peer. On master, bgp_rte_better() prefers resolvable routes over
+   unresolvable ones and bgp_preexport() (proto/bgp/attrs.c) rejects
+   RTD_UNREACHABLE for flowspec, while letting RTD_UNREACHABLE unicast routes
+   through when no resolvable alternative exists. Let me know if filtering
+   dest != RTD_UNREACHABLE in the export filter is just the expected BIRD idiom
+   here.
+
+   RFC 4271 §9.1.2:
+   "Unresolvable routes SHALL be removed from the Loc-RIB and the routing table.
+   However, corresponding unresolvable routes SHOULD be kept in the Adj-RIBs-In
+   (in case they become resolvable)."
+
+   RFC 4271 §9.1.2.1:
+   "Note that a BGP route is considered unresolvable in a situation where the
+   BGP speaker's Routing Table contains no route matching the BGP route's
+   NEXT_HOP."
+
+Happy to share packet captures or minimal configs if any of these are useful.
