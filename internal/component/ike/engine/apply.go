@@ -1228,6 +1228,7 @@ func (s *ikeEngineState) clearPolicyInterface(dp dataplane.Dataplane) {
 		return
 	}
 	s.takeoverRefused = nil
+	// refuse-by-default: guards retryNodeWideFinalEntry -- no vpn ipsec config remains, and every old entry leaves here
 	s.entriesWait = false
 	s.settleOldRules(dp)
 	// The entries leave under the answer they were installed with (spdForward).

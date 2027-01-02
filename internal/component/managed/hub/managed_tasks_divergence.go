@@ -186,6 +186,7 @@ func (s *ManagedServer) finishAdoptMark(
 
 	s.mu.Lock()
 	writeAt, connected, createTask := s.finishWriterMarkLocked(device, markID, adoptedVersion, fnErr)
+	// refuse-by-default: guards RunDivergenceAdopt -- adopt write failed before modifying the device or mark was superseded; empty task ID means no decision task was opened
 	if !createTask {
 		s.mu.Unlock()
 		return ""
