@@ -858,8 +858,12 @@ func runEngine(conn net.Conn) int {
 
 	eb := getEventBusRef()
 	reader := newSourcedReader(log)
-	devices := startDeviceWorker(eb)
-	defer devices.wait()
+	var devices atomic.Pointer[deviceWorker]
+	defer func() {
+		if w := devices.Load(); w != nil {
+			w.wait()
+		}
+	}()
 
 	// pendingCfg carries the verified config from OnConfigVerify into
 	// OnConfigApply. Cleared once OnConfigApply consumes it.
@@ -901,6 +905,7 @@ func runEngine(conn net.Conn) int {
 	p.OnStarted(func(ctx context.Context) error {
 		reader.bind(p, p)
 		reader.start()
+		devices.Store(startDeviceWorker(eb))
 		reader.reconcileInitial(ctx)
 		return nil
 	})
@@ -915,7 +920,11 @@ func runEngine(conn net.Conn) int {
 	})
 
 	p.OnDoctorCheck(reader.answerDoctorCheck)
-	reader.registerRestore(p, &activeCfg, devices.lookAfterCommit)
+	reader.registerRestore(p, &activeCfg, func() {
+		if w := devices.Load(); w != nil {
+			w.lookAfterCommit()
+		}
+	})
 
 	p.OnConfigVerifyWithContext(func(sections []sdk.ConfigSection, origin *rpc.VerifyOrigin) ([]rpc.VerifyWarning, error) {
 		cfg, err := parseAndVerifyFirewallSections(sections, activeCfg.Load())
@@ -1090,7 +1099,9 @@ func runEngine(conn net.Conn) int {
 		ApplyBudget:      10,
 	}); err != nil {
 		reader.stop()
-		devices.stop()
+		if w := devices.Load(); w != nil {
+			w.stop()
+		}
 		log.Error("firewall plugin failed", "error", err)
 		return 1
 	}
@@ -1099,7 +1110,9 @@ func runEngine(conn net.Conn) int {
 	// no concurrent ApplyAll races with orderly teardown. The device worker only
 	// loads what the registry holds, so the flush does not wait for it.
 	reader.stop()
-	devices.stop()
+	if w := devices.Load(); w != nil {
+		w.stop()
+	}
 
 	// Orderly-stop table teardown. This runs when p.Run returned cleanly: the
 	// daemon closed the connection, or a reload removed this plugin. A crash
