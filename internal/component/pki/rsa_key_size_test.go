@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"testing"
@@ -167,4 +168,63 @@ func TestParseConfigRefusesOversizedRSAKeys(t *testing.T) {
 		assert.Contains(t, oe.Problem(), "8193 bits")
 		assert.Contains(t, oe.Fix(), "set pki certificate dev-1 private-key ")
 	})
+
+	t.Run("ca_certificate_pem", func(t *testing.T) {
+		caDER, err := base64.StdEncoding.DecodeString(oversizedCAB64)
+		require.NoError(t, err)
+		caPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}))
+
+		_, err = ParseConfig(makePKITree(t, caPEM, "", ""))
+		require.Error(t, err)
+		var oe *opererr.Error
+		require.True(t, errors.As(err, &oe), "expected opererr.Error, got: %v", err)
+		assert.Contains(t, oe.Problem(), "8193 bits")
+		assert.Contains(t, oe.Fix(), "set pki ca test-ca certificate ")
+	})
+
+	t.Run("private_key_pkcs8", func(t *testing.T) {
+		pkcs1DER, err := base64.StdEncoding.DecodeString(oversizedKeyB64)
+		require.NoError(t, err)
+		privKey, err := x509.ParsePKCS1PrivateKey(pkcs1DER)
+		require.NoError(t, err)
+		pkcs8DER, err := x509.MarshalPKCS8PrivateKey(privKey)
+		require.NoError(t, err)
+		pkcs8PEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8DER}))
+
+		for _, encoded := range []string{
+			base64.StdEncoding.EncodeToString(pkcs8DER),
+			pkcs8PEM,
+		} {
+			tree := config.NewTree()
+			pkiRoot := tree.GetOrCreateContainer("pki")
+			certEntry := config.NewTree()
+			certEntry.Set("certificate", validDevB64)
+			certEntry.Set("private-key", encoded)
+			pkiRoot.AddListEntry("certificate", "dev-1", certEntry)
+
+			_, err := ParseConfig(tree)
+			require.Error(t, err)
+			var oe *opererr.Error
+			require.True(t, errors.As(err, &oe), "expected opererr.Error, got: %v", err)
+			assert.Contains(t, oe.Problem(), "8193 bits")
+			assert.Contains(t, oe.Fix(), "set pki certificate dev-1 private-key ")
+		}
+	})
+}
+
+func TestParseJSONRSAKeySizeLimit(t *testing.T) {
+	acceptedCAB64 := syntheticRSACertB64(t, 8192, true)
+	acceptedJSON := `{"pki":{"ca":{"edge-ca":{"certificate":"` + acceptedCAB64 + `"}}}}`
+	cfg, err := ParseJSON(acceptedJSON)
+	require.NoError(t, err)
+	assert.Contains(t, cfg.CACerts, "edge-ca")
+
+	refusedCAB64 := syntheticRSACertB64(t, 8193, true)
+	refusedJSON := `{"pki":{"ca":{"edge-ca":{"certificate":"` + refusedCAB64 + `"}}}}`
+	_, err = ParseJSON(refusedJSON)
+	require.Error(t, err)
+	var oe *opererr.Error
+	require.True(t, errors.As(err, &oe), "expected opererr.Error, got: %v", err)
+	assert.Contains(t, oe.Problem(), "8193 bits")
+	assert.Contains(t, oe.Fix(), "set pki ca edge-ca certificate ")
 }
