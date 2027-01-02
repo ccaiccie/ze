@@ -47,6 +47,7 @@ var knownModelFields = map[string]bool{
 	"confirmMonitored":   true, // The quit question of a monitored commit waits for its key, as confirmQuit does.
 	"question":           true, // The lifecycle question waiting for its answer, never live-view state.
 	"confirmTimerActive": true, "confirmSecondsLeft": true, "confirmBackupPath": true, "windowWatch": true,
+	"windowOutcome": true, "windowCountdown": true, // Commit-window status and countdown state rendered in the message area, never live-view state.
 	"pasteMode": true, "pasteBuffer": true, "pasteModeLocation": true, "pasteModeAction": true,
 	"pasteModePosition": true, "topOrigin": true, "underTop": true,
 	"history": true, "outputBuf": true, "lastCommand": true,

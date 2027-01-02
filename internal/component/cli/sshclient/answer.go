@@ -230,6 +230,12 @@ func answerError(answer Answer, text string, copyErr, waitErr error) error {
 	case rpc.VerdictError, rpc.VerdictAborted:
 		return errors.New(answerMessage(answer, text))
 	}
+	// A connection that dies mid-answer closes stdout with io.ErrUnexpectedEOF
+	// after readAnswerFrame saw no terminator; return ErrAnswerTruncated as
+	// documented above before checking transport read errors.
+	if answer.Verdict == rpc.VerdictTruncated && text == "" && errors.Is(copyErr, io.ErrUnexpectedEOF) {
+		return ErrAnswerTruncated
+	}
 	if copyErr != nil {
 		return fmt.Errorf("read answer: %w", copyErr)
 	}

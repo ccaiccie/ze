@@ -83,6 +83,21 @@ func TestExecClientsRequestAnswerFrame(t *testing.T) {
 			t.Errorf("verdict = %q, want %q", answer.Verdict, rpc.VerdictTruncated)
 		}
 	})
+
+	t.Run("answerError prioritizes ErrAnswerTruncated over unexpected EOF copyErr", func(t *testing.T) {
+		err := answerError(Answer{Verdict: rpc.VerdictTruncated}, "", io.ErrUnexpectedEOF, errors.New("wait: remote exit missing"))
+		if !errors.Is(err, ErrAnswerTruncated) {
+			t.Fatalf("err = %v, want ErrAnswerTruncated", err)
+		}
+		if !strings.Contains(err.Error(), "answer ended before its terminator") {
+			t.Errorf("err = %q, want truncation message", err.Error())
+		}
+		copyWriteErr := errors.New("terminal gone")
+		err = answerError(Answer{Verdict: rpc.VerdictTruncated}, "", copyWriteErr, nil)
+		if !errors.Is(err, copyWriteErr) || !strings.Contains(err.Error(), "read answer:") {
+			t.Errorf("non-EOF copyErr = %v, want wrapped 'read answer:' error", err)
+		}
+	})
 }
 
 func startFrameEnvServer(t *testing.T, emitFrame bool) (Credentials, <-chan map[string]string) {
