@@ -785,7 +785,7 @@ func makeTestVPPBundlePin(t *testing.T, arch string) (*VPPBundlePin, string, str
 		Name:          "vpp",
 		Version:       "26.06",
 		SourceCommit:  "c3200b88dc46bd380f00a49ca3392a102cc1980b",
-		PatchDigest:   "39b72a9a5bb75bfc8b663325bb8f6a576ea928b27a291e9d5c303c51a85fbe77",
+		PatchDigest:   "24ee707607baf6ab42aff52dbb1650c4a39ed2805654953865ceb73edfaec00e",
 		Arch:          arch,
 		Entry:         "bin/vpp",
 		PluginDir:     "lib/vpp_plugins",

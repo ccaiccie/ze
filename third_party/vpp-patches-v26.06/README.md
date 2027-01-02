@@ -37,6 +37,7 @@ them.
 | 0113 (Ze) | Redirect IPv4 punted packets (such as Router Alert IP-option frames) from LCP host TAPs to their paired physical interface (`src/plugins/linux-cp/lcp_interface.c`) |
 | 0114 (Ze) | Mark read-only FIB query API handlers (`ip_table_dump`, `ip_route_dump`, `ip_route_v2_dump`, `ip_route_lookup`, `ip_route_lookup_v2`, `mpls_route_dump`, `fib_source_dump`) MP-safe so dumps and exact lookups do not acquire the worker barrier or stop packet forwarding |
 | 0115 (Ze) | Add stateless cursor-paginated MP-safe `ip_route_v2_get` RPC (`~1 ms` / `512`-route chunks, single-table or `all_tables`) so single-threaded (`workers 0`) forwarding and concurrent main-thread control-plane RPCs are never stalled across large route scans |
+| 0116 (Ze) | Set explicit 30-byte `frame_overhead` on DPDK `net_virtio` and `net_virtio_user` drivers so host-MTU virtio NICs do not fail RX queue setup with `-EINVAL` under `no-multi-seg` |
 | `ze/0100` (Ze) | Add a lab-only regression of control binding validation (`test pppoe cp-binding`), leaving the binding producer unchanged |
 | `ze/0101` (Ze) | Validate control binding software indices and refuse deletion unless both mappings identify the exact pair |
 | `ze/0102` (Ze) | Exercise the three receive lanes and control dispatch through the native graph (`test pppoe receive-bounds`) |
@@ -289,6 +290,25 @@ Live verification on VPP v26.06 (`150,000` `ze-fib-vpp` routes; plus `60,000`
 | Multi-worker packet forwarding (`workers 1`) | `fib-vpp`: `took=554.9ms`, `replies_during=50`, `max_gap=12.0ms`; `fib-vpp-linux-routes`: `took=250.6ms`, `replies_during=23`, `max_gap=11.0ms` | `fib-vpp`: `took=705.05ms`, `replies_during=68`, `max_gap=13.08ms`, `max_rtt=1.89ms`; `fib-vpp-linux-routes`: `took=315.44ms`, `replies_during=29`, `max_gap=13.07ms`, `max_rtt=984µs`; 126/126 pings (GREEN) | `TestVPPDriftDoesNotStopForwarding` |
 | Route/label drift fidelity across 10 drift + restore shapes | All shapes matched | All 10/10 subtests PASS (11.04s) | `TestVPPDriftDeployment` |
 
+## What 0116 changes
+
+VPP computes `xd->driver_frame_overhead` from `di.max_rx_pktlen - di.max_mtu`
+when that difference is positive and below `2 * default_overhead` (`52`),
+falling back to `26` bytes otherwise (`src/plugins/dpdk/device/init.c`). A
+virtio NIC whose host sets an MTU reports that host MTU as `max_mtu` while
+keeping `max_rx_pktlen = 9728`, so VPP falls back to `26` bytes. The virtio PMD
+actually counts `30` bytes (`RTE_ETHER_HDR_LEN` + `RTE_VLAN_HLEN` +
+`sizeof (vnet_virtio_net_hdr_mrg_rxbuf_t)`).
+
+With `no-multi-seg` (or a buffer smaller than the NIC frame, such as Ze's
+`default data-size` of `2048`), VPP asks virtio for an MTU 4 bytes too large for
+the buffer, `rte_eth_rx_queue_setup` fails with `-EINVAL` (`-22`), and the NIC
+remains in `pmd-init-fail`. Adding `.frame_overhead` on `dpdk_driver_t`
+(`src/plugins/dpdk/device/dpdk.h`), setting it to `30` for `net_virtio` and
+`net_virtio_user` (`src/plugins/dpdk/device/driver.c`), and applying it in
+`dpdk_lib_init` (`src/plugins/dpdk/device/init.c`) ensures VPP always uses
+virtio's actual 30-byte overhead.
+
 ## Building and using it
 
 `Dockerfile` compiles the pinned v26.06 source with the root `*.patch` layer,
@@ -348,7 +368,7 @@ Every bundled binary component's licence and distribution clause (reviewed again
 
 | Component | Licence | Source archive | Distribution clause relied on |
 |-----------|---------|----------------|-------------------------------|
-| `vpp` (and Ze's patches `0098`–`0115`, `ze/0100`–`0105`, `vpp_plugins`, `vpp_crypto_engines`, `vpp_drivers`) | `Apache-2.0` | Not required | Apache-2.0 §4(a),(c): redistribute binary object form with a copy of the Licence (`licences/vpp-LICENSE`) and retain existing notices |
+| `vpp` (and Ze's patches `0098`–`0116`, `ze/0100`–`0105`, `vpp_plugins`, `vpp_crypto_engines`, `vpp_drivers`) | `Apache-2.0` | Not required | Apache-2.0 §4(a),(c): redistribute binary object form with a copy of the Licence (`licences/vpp-LICENSE`) and retain existing notices |
 | `dpdk` (`libdpdk.a` linked into `dpdk_plugin.so`) | `BSD-3-Clause` | Not required | BSD-3-Clause clauses 1–3: redistribute binaries reproducing copyright notice, conditions, and disclaimer (`licences/dpdk-LICENSE`) |
 | `libc6` (`libc.so.6`, `libm.so.6`, `ld-linux-x86-64.so.2`) | `LGPL-2.1-or-later` | `sources/glibc_*.orig.tar.xz` (+ `.debian.tar.xz`, `.dsc`) | LGPL-2.1 §4 / §6(a): binary redistribution accompanied by copyright notice (`licences/libc6-copyright`) and the complete corresponding machine-readable source code as release assets |
 | `libnl-3-200`, `libnl-route-3-200` (`libnl-3.so.200`, `libnl-route-3.so.200`) | `LGPL-2.1-only` | `sources/libnl3_*.orig.tar.gz` (+ `.debian.tar.xz`, `.dsc`) | LGPL-2.1 §4 / §6(a): binary shared-library redistribution with notice (`licences/libnl-3-200-copyright`, `licences/libnl-route-3-200-copyright`) and complete corresponding source archives |
