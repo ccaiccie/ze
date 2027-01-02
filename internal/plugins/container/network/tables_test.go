@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ze-software/ze/internal/component/firewall"
+	"github.com/ze-software/ze/internal/core/policygroup"
 	"github.com/ze-software/ze/pkg/zefs"
 )
 
@@ -334,4 +336,68 @@ func object(t *testing.T, value any) map[string]any {
 		t.Fatalf("%v is not a config object", value)
 	}
 	return fields
+}
+
+// TestTablesParseAndValidateInFirewall verifies that the firewall JSON section
+// produced by buildTables (including the new forward invalid-state drop chain)
+// parses and validates end-to-end through firewall.ParseFirewallConfig and
+// firewall.ValidateTables.
+func TestTablesParseAndValidateInFirewall(t *testing.T) {
+	cfg := mustParse(t, `{"network":{"lan":{"prefix":["10.88.0.0/24","fd00:88::/64"]}},`+
+		`"instance":{"web":{"network":[{"name":"lan"}],"port":{"http":{"public-port":"8080","container-port":"80"}}}}}`)
+	raw, err := buildTables(cfg, publishedRecords())
+	if err != nil {
+		t.Fatalf("buildTables: %v", err)
+	}
+	tables, err := firewall.ParseFirewallConfig(string(raw), policygroup.FromSection(map[string]any{}))
+	if err != nil {
+		t.Fatalf("ParseFirewallConfig rejected buildTables output: %v\n%s", err, raw)
+	}
+	if err := firewall.ValidateTables(tables); err != nil {
+		t.Fatalf("ValidateTables rejected buildTables tables: %v", err)
+	}
+	if len(tables) != 2 {
+		t.Fatalf("parsed tables = %d, want 2 (container and container6)", len(tables))
+	}
+	seenTables := map[string]bool{}
+	for _, tbl := range tables {
+		seenTables[tbl.Name] = true
+		var foundForward bool
+		for _, ch := range tbl.Chains {
+			if ch.Name != chainForward {
+				continue
+			}
+			foundForward = true
+			if !ch.IsBase || ch.Type != firewall.ChainFilter || ch.Hook != firewall.HookForward || ch.Priority != 0 || ch.Policy != firewall.PolicyAccept {
+				t.Fatalf("table %s forward chain = %+v", tbl.Name, ch)
+			}
+			if len(ch.Terms) != 1 || ch.Terms[0].Name != "invalid-lan" {
+				t.Fatalf("table %s forward terms = %+v", tbl.Name, ch.Terms)
+			}
+			term := ch.Terms[0]
+			var hasIface, hasInvalidCT, hasDrop bool
+			for _, m := range term.Matches {
+				switch v := m.(type) {
+				case firewall.MatchInputInterface:
+					hasIface = v.Name == "zcn-lan"
+				case firewall.MatchConnState:
+					hasInvalidCT = v.States == firewall.ConnStateInvalid
+				}
+			}
+			for _, a := range term.Actions {
+				if _, ok := a.(firewall.Drop); ok {
+					hasDrop = true
+				}
+			}
+			if !hasIface || !hasInvalidCT || !hasDrop {
+				t.Fatalf("table %s term %q missing expected matches/action: %+v", tbl.Name, term.Name, term)
+			}
+		}
+		if !foundForward {
+			t.Fatalf("table %s missing parsed forward chain", tbl.Name)
+		}
+	}
+	if !seenTables[kernelTablePrefix+tableIPv4] || !seenTables[kernelTablePrefix+tableIPv6] {
+		t.Fatalf("parsed tables = %v, want %s and %s", seenTables, kernelTablePrefix+tableIPv4, kernelTablePrefix+tableIPv6)
+	}
 }
