@@ -338,6 +338,9 @@ func parseAndVerifyIfaceSections(sections []sdk.ConfigSection) (*ifaceConfig, er
 	if err := verifyBonds(cfg); err != nil {
 		return nil, err
 	}
+	if err := verifyTunnelUniqueness(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.Backend == kernelBackendName {
 		if err := verifyTunnelPMTUDiscovery(cfg); err != nil {
 			return nil, err

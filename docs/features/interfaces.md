@@ -1094,6 +1094,14 @@ The refusal applies to the kernel backend.
 <!-- source: internal/plugins/iface/netlink/tunnel_linux.go -- buildSittun, buildTunnelLink -->
 <!-- source: test/parse/iface-tunnel-no-pmtu-discovery.ci -- the accepted and the refused pairs -->
 
+Enabled GRE-family tunnels (`gre`, `gretap`, `ip6gre`, `ip6gretap`) must also be
+unique on `(kind, local, remote, key)` across both `kernel` and `vpp` backends.
+Canonicalized IP addresses (`2001:db8::0001` vs `2001:db8::1`) and unspecified
+local addresses (`0.0.0.0`, `::`) are normalized before comparison, while an
+explicit `key 0` remains distinct from an unkeyed tunnel.
+
+<!-- source: internal/component/iface/tunnel.go -- verifyTunnelUniqueness -->
+
 ERSPAN, GRE keepalives, VRF underlay/overlay leaves, and `ignore-df` on gretap are
 out of scope for v1.
 

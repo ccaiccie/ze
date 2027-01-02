@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ze-software/ze/internal/component/config"
 	"github.com/ze-software/ze/internal/core/opererr"
@@ -329,6 +330,81 @@ func verifyTunnelPMTUDiscovery(cfg *ifaceConfig) error {
 		if err := specs[name].CheckNoPMTUDiscovery(); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// greTunnelIdentity uniquely identifies an enabled GRE-family tunnel by its
+// encapsulation kind, canonicalized local/remote endpoints, and GRE key state.
+type greTunnelIdentity struct {
+	kind           TunnelKind
+	localAddr      string
+	localInterface string
+	remoteAddr     string
+	keySet         bool
+	key            uint32
+}
+
+func isGREFamilyKind(kind TunnelKind) bool {
+	switch kind {
+	case TunnelKindGRE, TunnelKindGRETap, TunnelKindIP6GRE, TunnelKindIP6GRETap:
+		return true
+	case TunnelKindUnknown, TunnelKindIPIP, TunnelKindSIT, TunnelKindIPIP6, TunnelKindIP6Tnl, TunnelKindVxlan:
+		return false
+	}
+	return false
+}
+
+func normalizeTunnelAddr(raw string, collapseUnspecified bool) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil {
+		return trimmed
+	}
+	addr = addr.Unmap()
+	if collapseUnspecified && addr.IsUnspecified() {
+		return ""
+	}
+	return addr.String()
+}
+
+// verifyTunnelUniqueness refuses configs with duplicate enabled GRE-family
+// tunnels sharing the same (kind, local, remote, key) tuple across both
+// kernel and VPP backends.
+func verifyTunnelUniqueness(cfg *ifaceConfig) error {
+	entries := make(map[string]*tunnelEntry, len(cfg.Tunnel))
+	for i := range cfg.Tunnel {
+		e := &cfg.Tunnel[i]
+		if e.Disable {
+			continue
+		}
+		if !isGREFamilyKind(e.Spec.Kind) {
+			continue
+		}
+		entries[e.Name] = e
+	}
+	seen := make(map[greTunnelIdentity]string, len(entries))
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		e := entries[name]
+		id := greTunnelIdentity{
+			kind:           e.Spec.Kind,
+			localAddr:      normalizeTunnelAddr(e.Spec.LocalAddress, true),
+			localInterface: strings.TrimSpace(e.Spec.LocalInterface),
+			remoteAddr:     normalizeTunnelAddr(e.Spec.RemoteAddress, false),
+			keySet:         e.Spec.KeySet,
+			key:            e.Spec.Key,
+		}
+		if prev, dup := seen[id]; dup {
+			kind := e.Spec.Kind.String()
+			return opererr.New(
+				"interface tunnel "+name+" encapsulation "+kind+" uses the same endpoints and key as interface tunnel "+prev,
+				"Linux and VPP identify GRE and GRETAP tunnels by encapsulation kind, local endpoint, remote address, and key, so creating two matching tunnels fails or conflicts at apply time. Give "+name+" a different key, remote-address, local-address, or local-interface, or remove the duplicate tunnel",
+				"set interface tunnel "+name+" encapsulation "+kind+" key <key>")
+		}
+		seen[id] = name
 	}
 	return nil
 }
