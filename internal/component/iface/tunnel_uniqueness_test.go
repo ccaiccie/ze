@@ -118,12 +118,48 @@ func TestTunnelVerifyRefusesDuplicateGRETunnels(t *testing.T) {
 			},
 		},
 		{
+			name:    "duplicate_gretap_kernel",
+			backend: "kernel",
+			kind:    "gretap",
+			tunnels: []tunnelTestSpec{
+				{name: "tun0", kind: "gretap", localIP: "192.0.2.1", remoteIP: "198.51.100.1"},
+				{name: "tun1", kind: "gretap", localIP: "192.0.2.1", remoteIP: "198.51.100.1"},
+			},
+		},
+		{
+			name:    "duplicate_ip6gretap_kernel",
+			backend: "kernel",
+			kind:    "ip6gretap",
+			tunnels: []tunnelTestSpec{
+				{name: "tun0", kind: "ip6gretap", localIP: "2001:db8::0001", remoteIP: "2001:db8:2::000a"},
+				{name: "tun1", kind: "ip6gretap", localIP: "2001:db8::1", remoteIP: "2001:db8:2::a"},
+			},
+		},
+		{
+			name:    "duplicate_local_interface_kernel",
+			backend: "kernel",
+			kind:    "gre",
+			tunnels: []tunnelTestSpec{
+				{name: "tun0", kind: "gre", localInterface: "uplink", remoteIP: "198.51.100.1"},
+				{name: "tun1", kind: "gre", localInterface: "uplink", remoteIP: "198.51.100.1"},
+			},
+		},
+		{
 			name:    "duplicate_gre_vpp",
 			backend: "vpp",
 			kind:    "gre",
 			tunnels: []tunnelTestSpec{
 				{name: "tun0", kind: "gre", localIP: "192.0.2.1", remoteIP: "198.51.100.1"},
 				{name: "tun1", kind: "gre", localIP: "192.0.2.1", remoteIP: "198.51.100.1"},
+			},
+		},
+		{
+			name:    "duplicate_gretap_vpp",
+			backend: "vpp",
+			kind:    "gretap",
+			tunnels: []tunnelTestSpec{
+				{name: "tun0", kind: "gretap", localIP: "192.0.2.1", remoteIP: "198.51.100.1"},
+				{name: "tun1", kind: "gretap", localIP: "192.0.2.1", remoteIP: "198.51.100.1"},
 			},
 		},
 	} {
@@ -134,7 +170,12 @@ func TestTunnelVerifyRefusesDuplicateGRETunnels(t *testing.T) {
 			require.True(t, errors.As(err, &oe), "refusal is not an operator error: %v", err)
 			assert.Contains(t, oe.Problem(), "interface tunnel tun1 encapsulation "+tc.kind)
 			assert.Contains(t, oe.Problem(), "interface tunnel tun0")
-			assert.Contains(t, oe.Why(), "Linux and VPP identify GRE and GRETAP tunnels")
+			if tc.backend == "vpp" {
+				assert.Contains(t, oe.Why(), "VPP identifies GRE and GRETAP tunnels")
+				assert.Equal(t, "delete interface tunnel tun1", oe.Fix())
+				return
+			}
+			assert.Contains(t, oe.Why(), "Linux identifies GRE and GRETAP tunnels")
 			assert.Equal(t, "set interface tunnel tun1 encapsulation "+tc.kind+" key <key>", oe.Fix())
 		})
 	}

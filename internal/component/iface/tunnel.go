@@ -399,10 +399,17 @@ func verifyTunnelUniqueness(cfg *ifaceConfig) error {
 		}
 		if prev, dup := seen[id]; dup {
 			kind := e.Spec.Kind.String()
+			problem := "interface tunnel " + name + " encapsulation " + kind + " uses the same endpoints and key as interface tunnel " + prev
+			if cfg.Backend == kernelBackendName {
+				return opererr.New(
+					problem,
+					"Linux identifies GRE and GRETAP tunnels by encapsulation kind, local endpoint, remote address, and key, so creating two matching tunnels fails or conflicts at apply time. Give "+name+" a different key, remote-address, local-address, or local-interface, or remove the duplicate tunnel",
+					"set interface tunnel "+name+" encapsulation "+kind+" key <key>")
+			}
 			return opererr.New(
-				"interface tunnel "+name+" encapsulation "+kind+" uses the same endpoints and key as interface tunnel "+prev,
-				"Linux and VPP identify GRE and GRETAP tunnels by encapsulation kind, local endpoint, remote address, and key, so creating two matching tunnels fails or conflicts at apply time. Give "+name+" a different key, remote-address, local-address, or local-interface, or remove the duplicate tunnel",
-				"set interface tunnel "+name+" encapsulation "+kind+" key <key>")
+				problem,
+				"VPP identifies GRE and GRETAP tunnels by encapsulation kind, local IP, and remote IP (and does not support GRE keys), so creating two matching tunnels fails or conflicts at apply time. Give "+name+" a different remote IP or local IP, or delete the duplicate tunnel",
+				"delete interface tunnel "+name)
 		}
 		seen[id] = name
 	}
