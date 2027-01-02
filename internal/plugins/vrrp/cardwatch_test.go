@@ -725,4 +725,7 @@ func TestVRRPWatchesTheInterfacesOfTheAcceptedCommit(t *testing.T) {
 	r.groups.commitApplied("tx-1")
 	r.groups.endCommit("tx-1", true)
 	r.await("the watch of the new interface", func() bool { return r.watching("office") && !r.watching("lan") })
+	if !r.watching("office") || r.watching("lan") {
+		t.Fatalf("watching office=%v lan=%v, want true/false", r.watching("office"), r.watching("lan"))
+	}
 }

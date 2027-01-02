@@ -270,6 +270,7 @@ func leftByReaders(t testing.TB) int {
 	const wait = 5 * time.Second
 	left := pool.DrainForTest()
 	for end := time.Now().Add(wait); left != 0 && !t.Failed() && time.Now().Before(end); left = pool.DrainForTest() {
+		// sleep(poll-interval): polls pool.DrainForTest until every background reader exits its mark
 		time.Sleep(time.Millisecond)
 	}
 	return left
