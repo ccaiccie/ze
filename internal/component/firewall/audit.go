@@ -21,6 +21,11 @@ const reportCodeFirewallDrift = "firewall-drift"
 // kernel. It is not "the firewall is idle": that case returns before it.
 var errAuditNoBackend = errors.New("firewall audit: tables are applied and no backend is loaded")
 
+// ErrAuditReadbackUnavailable says the loaded backend does not read rules back
+// from the dataplane (RecordOnlyBackend, such as VPP), so an audit would only
+// compare Ze's last-applied record with itself.
+var ErrAuditReadbackUnavailable = errors.New("firewall audit: backend does not read its dataplane")
+
 // AuditTables compares kernel state (from the active backend) against the
 // last-applied config snapshot. Reports:
 //   - firewall-stale-table (AC-15): ze_* tables in kernel not in config
@@ -30,9 +35,10 @@ var errAuditNoBackend = errors.New("firewall audit: tables are applied and no ba
 // This is a read-only check; it never modifies nftables state.
 //
 // It returns the number of findings (0 = clean) and an error when the audit
-// COULD NOT RUN. A caller MUST tell the two apart: zero findings beside a
-// non-nil error is the absence of an answer, not a clean kernel, and reporting
-// it as health is how a flushed ruleset stayed green.
+// COULD NOT RUN (including ErrAuditReadbackUnavailable for a RecordOnlyBackend).
+// A caller MUST tell the two apart: zero findings beside a non-nil error is the
+// absence of an answer, not a clean kernel, and reporting it as health is how a
+// flushed ruleset stayed green.
 func AuditTables() (int, error) {
 	desired := LastApplied()
 	if len(desired) == 0 {
@@ -44,6 +50,9 @@ func AuditTables() (int, error) {
 	backend := GetBackend()
 	if backend == nil {
 		return 0, errAuditNoBackend
+	}
+	if recordOnly, ok := backend.(RecordOnlyBackend); ok {
+		return 0, fmt.Errorf("%w: %s", ErrAuditReadbackUnavailable, recordOnly.ReadbackUnavailable())
 	}
 
 	actual, err := backend.ListTables()

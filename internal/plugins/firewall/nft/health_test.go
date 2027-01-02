@@ -116,3 +116,70 @@ func TestFirewallHealthCheckDriftWarning(t *testing.T) {
 	assert.Equal(t, health.StatusDegraded, status)
 	assert.Contains(t, reason, "drift")
 }
+
+type recordOnlyAuditStub struct {
+	auditStubBackend
+	reason string
+}
+
+func (b *recordOnlyAuditStub) ReadbackUnavailable() string { return b.reason }
+
+// VALIDATES: show health omits the firewall row while a RecordOnlyBackend
+// (such as VPP) is active, direct checkFirewallHealth returns StatusDegraded
+// rather than healthy, and switching to a readable backend includes it.
+// PREVENTS: VPP firewall reporting "healthy" without reading VPP, or holding
+// a permanent degraded health alarm on a sound VPP router.
+func TestFirewallHealthOmittedForRecordOnlyBackend(t *testing.T) {
+	report.ResetForTest()
+	defer report.ResetForTest()
+
+	const unavailableReason = "VPP firewall readback is not implemented; inspect with vppctl show acl-plugin acl"
+	tables := []firewall.Table{{Name: "ze_filter", Family: firewall.FamilyInet}}
+
+	recordOnly := &recordOnlyAuditStub{
+		reason: unavailableReason,
+	}
+	recordOnly.tables = tables
+	require.NoError(t, firewall.RegisterBackend("vpp-health-record-only", func() (firewall.Backend, error) { return recordOnly, nil }))
+	t.Cleanup(func() {
+		if err := firewall.UnregisterBackendForTest("vpp-health-record-only"); err != nil {
+			t.Errorf("UnregisterBackendForTest record-only: %v", err)
+		}
+	})
+
+	readable := &auditStubBackend{tables: tables}
+	require.NoError(t, firewall.RegisterBackend("kernel-health-readable", func() (firewall.Backend, error) { return readable, nil }))
+	t.Cleanup(func() {
+		if err := firewall.UnregisterBackendForTest("kernel-health-readable"); err != nil {
+			t.Errorf("UnregisterBackendForTest readable: %v", err)
+		}
+	})
+
+	firewall.StoreLastApplied(tables)
+	defer firewall.StoreLastApplied(nil)
+
+	reg := &health.Registry{}
+	reg.RegisterWhen("firewall", firewallHealthApplies, checkFirewallHealth)
+
+	require.NoError(t, firewall.LoadBackend("vpp-health-record-only"))
+	defer func() { _ = firewall.CloseBackend() }()
+
+	assert.False(t, firewallHealthApplies(), "RecordOnlyBackend must omit firewall health row")
+	res := reg.Check()
+	assert.Equal(t, health.StatusHealthy, res.Status)
+	assert.Empty(t, res.Components)
+
+	directStatus, directReason := checkFirewallHealth()
+	assert.Equal(t, health.StatusDegraded, directStatus)
+	assert.Contains(t, directReason, "could not run")
+	assert.Contains(t, directReason, unavailableReason)
+
+	require.NoError(t, firewall.CloseBackend())
+	require.NoError(t, firewall.LoadBackend("kernel-health-readable"))
+	assert.True(t, firewallHealthApplies(), "readable backend must publish firewall health row")
+	res = reg.Check()
+	assert.Equal(t, health.StatusHealthy, res.Status)
+	require.Len(t, res.Components, 1)
+	assert.Equal(t, "firewall", res.Components[0].Name)
+	assert.Equal(t, health.StatusHealthy, res.Components[0].Status)
+}

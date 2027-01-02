@@ -415,6 +415,52 @@ func TestPairAndExternalSetAuditAndDrift(t *testing.T) {
 	assert.Equal(t, "intercept/set/pg4_bypass", driftOut.Findings[0].Subject)
 }
 
+// auditRecordOnlyBackend simulates a backend whose ListTables echoes its own
+// record rather than reading the dataplane.
+type auditRecordOnlyBackend struct {
+	tables []Table
+	reason string
+	listed bool
+}
+
+func (b *auditRecordOnlyBackend) Apply([]Table) error { return nil }
+func (b *auditRecordOnlyBackend) ListTables() ([]Table, error) {
+	b.listed = true
+	return b.tables, nil
+}
+func (b *auditRecordOnlyBackend) GetCounters(string) ([]ChainCounters, error) { return nil, nil }
+func (b *auditRecordOnlyBackend) Close() error                                { return nil }
+func (b *auditRecordOnlyBackend) ReadbackUnavailable() string                 { return b.reason }
+
+// TestFirewallAuditRefusesRecordOnlyBackend pins the RecordOnlyBackend guard so
+// an audit against VPP never calls ListTables and mistakes Ze's own memory for
+// a clean dataplane check.
+func TestFirewallAuditRefusesRecordOnlyBackend(t *testing.T) {
+	report.ResetForTest()
+	defer report.ResetForTest()
+
+	const reason = "VPP firewall ACLs and NAT rules cannot be read back"
+	rb := &auditRecordOnlyBackend{
+		tables: []Table{{Name: "ze_filter", Family: FamilyInet}},
+		reason: reason,
+	}
+	setupFirewallDriftTest(t, rb)
+
+	StoreLastApplied([]Table{{Name: "ze_filter", Family: FamilyInet}})
+
+	findings, err := AuditTables()
+	require.ErrorIs(t, err, ErrAuditReadbackUnavailable)
+	assert.Contains(t, err.Error(), reason)
+	assert.Equal(t, 0, findings)
+	assert.False(t, rb.listed, "AuditTables must not call ListTables on a RecordOnlyBackend")
+
+	for _, w := range report.Warnings() {
+		if w.Code == reportCodeFirewallStaleTable || w.Code == reportCodeFirewallDrift {
+			t.Fatalf("unexpected warning %s raised for RecordOnlyBackend", w.Code)
+		}
+	}
+}
+
 // resetBackendsForTest clears the backend registry for test isolation.
 func resetBackendsForTest() {
 	backendsMu.Lock()

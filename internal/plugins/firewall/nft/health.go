@@ -14,7 +14,18 @@ import (
 
 // RegisterHealthCheck registers the firewall health check with the default registry.
 func RegisterHealthCheck() {
-	health.Register("firewall", checkFirewallHealth)
+	health.RegisterWhen("firewall", firewallHealthApplies, checkFirewallHealth)
+}
+
+// firewallHealthApplies omits the firewall health row while the active backend
+// implements firewall.RecordOnlyBackend (such as VPP), so show health neither
+// reports healthy without measuring the dataplane nor raises a permanent
+// degraded alarm on a sound router.
+func firewallHealthApplies() bool {
+	if _, ok := firewall.GetBackend().(firewall.RecordOnlyBackend); ok {
+		return false
+	}
+	return true
 }
 
 // auditTables runs one audit and sends its error to audited.

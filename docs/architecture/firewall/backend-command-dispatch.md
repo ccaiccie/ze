@@ -20,11 +20,18 @@ did NOT move. They are not backend-specific.
 ## Registration is explicit
 
 <!-- source: internal/plugins/firewall/nft/register.go -- RegisterHealthCheck -->
+<!-- source: internal/plugins/firewall/nft/health.go -- RegisterHealthCheck, firewallHealthApplies -->
 
 Each package exports `RegisterHealthCheck()` and calls it from the existing
 `register.go` `init()`. A direct `health.Register()` inside `init()` is rejected
 by the native write hook, which enforces explicit over implicit registration.
 <!-- source: internal/le/hookruntime/writeedit.go -- writeGoPatterns -->
+
+`RegisterHealthCheck()` uses `health.RegisterWhen` with `firewallHealthApplies`
+to omit the `firewall` row while the active backend implements
+`firewall.RecordOnlyBackend` (such as VPP), because `AuditTables()` refuses
+record-only backends with `ErrAuditReadbackUnavailable` instead of mistaking
+Ze's own memory for a clean dataplane.
 
 The warning-code check was INLINED in the moved firewall health check rather than
 exported as `checkWarningCodes()`. Two hardcoded strings do not justify a new
