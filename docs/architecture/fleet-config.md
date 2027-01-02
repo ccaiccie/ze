@@ -2063,6 +2063,11 @@ again.
 | `bus/hub/server/<name>/client` | list, keyed by name | Accepted remote managed clients |
 | `bus/hub/server/<name>/client/<name>/secret` | string (min 32 chars) | Per-client auth token |
 | `bus/hub/server/<name>/client/<name>/label` | list, keyed by key | Operator labels (`key` + `value`, max 32 per client) |
+| `bus/hub/server/<name>/client/<name>/group` | `leafref` (`../../../group/name`) | Optional managed device group; every server block declaring the client must assign the same group |
+| `bus/hub/template` | list, keyed by name (`ze:no-override`) | Named configuration templates (`name`: 1..64 `[A-Za-z0-9._-]`, leading letter/digit; max 256) |
+| `bus/hub/template/<name>/source` | string (`mandatory true`, `ze:config-template`) | Configuration template text (1 byte..64 KiB) with `{{.DeviceName}}`, `{{.Group}}`, and `{{.Labels.<key>}}` placeholders |
+| `bus/hub/group` | list, keyed by name (`ze:no-override`) | Named managed device groups (`name`: 1..64 `[A-Za-z0-9._-]`, leading letter/digit; max 1,024) |
+| `bus/hub/group/<name>/template` | `leafref` (`../../template/name`) | Optional configuration template assigned to this group |
 | `bus/hub/client` | list, keyed by name | Outbound hub connections |
 | `bus/hub/client/<name>/address` | string | Remote hub address |
 | `bus/hub/client/<name>/port` | uint16 | Remote hub port |

@@ -597,6 +597,9 @@ type HubServerConfig struct {
 	// ClientLabels holds the labels declared for each named client. A client
 	// with no labels has no entry.
 	ClientLabels map[string]map[string]string
+	// ClientGroups holds the device group declared for each named client. A
+	// client with no group has no entry.
+	ClientGroups map[string]string
 	// Certificate names the pki store certificate the managed-client listener
 	// on this block serves. Empty serves a self-signed certificate no client
 	// can verify against a CA. Every block that accepts managed clients serves
@@ -942,11 +945,32 @@ func ValidateHubTasksConfig(cfg HubTasksConfig) error {
 	return nil
 }
 
+const (
+	// HubTemplatesMax is the maximum number of configuration templates under bus hub.
+	HubTemplatesMax = 256
+	// HubGroupsMax is the maximum number of managed device groups under bus hub.
+	HubGroupsMax = 1024
+)
+
+// HubTemplateConfig holds one named configuration template under bus hub.
+type HubTemplateConfig struct {
+	Name   string
+	Source string
+}
+
+// HubGroupConfig holds one named device group under bus hub.
+type HubGroupConfig struct {
+	Name     string
+	Template string
+}
+
 // HubConfig holds bus hub transport, metric history, alarm, audit, and task configuration.
-// Extracted from: bus { hub { server ...; client ...; allow-from ...; deny-from ...; history { ... }; alarms { ... }; audit { ... }; tasks { ... } } }.
+// Extracted from: bus { hub { server ...; client ...; template ...; group ...; allow-from ...; deny-from ...; history { ... }; alarms { ... }; audit { ... }; tasks { ... } } }.
 type HubConfig struct {
 	Servers      []HubServerConfig    // Named server blocks (listeners)
 	Clients      []HubClientConfig    // Hub-level client blocks (outbound)
+	Templates    []HubTemplateConfig  // Named hub configuration templates
+	Groups       []HubGroupConfig     // Named managed device groups
 	AllowFrom    []string             // Source-access allow-from members (nil = absent, empty non-nil = written empty)
 	DenyFrom     []string             // Source-access deny-from members (nil = absent, empty non-nil = written empty)
 	SourceAccess *sourceaccess.Policy // Optional initial source-access policy installed before acceptor Start

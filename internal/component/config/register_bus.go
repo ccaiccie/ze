@@ -268,6 +268,9 @@ func init() {
 	}); err != nil {
 		panic("BUG: config: managed-client-labels validator registration failed: " + err.Error())
 	}
+	if err := RegisterLocatedTreeValidator("hub-template-model", ValidateHubTemplateModel); err != nil {
+		panic("BUG: config: hub-template-model validator registration failed: " + err.Error())
+	}
 }
 
 // collectBusParticipantTargets returns all YANG schema paths registered as bus

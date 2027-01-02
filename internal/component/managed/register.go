@@ -74,6 +74,18 @@ func init() {
 		"the hub can run no command on this device, and still delivers its configuration"); err != nil {
 		panic("BUG: managed: relay-profile closed block registration: " + err.Error())
 	}
+	for _, cb := range []struct {
+		path, service, effect string
+	}{
+		{"bus/hub/template[*]", "managed fleet template", "devices whose group uses this template receive no configuration from it until it is corrected"},
+		{"bus/hub/group[*]", "managed fleet group", "devices in this group receive no configuration from a template until it is corrected"},
+		{"bus/hub/group[*]/template", "managed fleet group", "devices in this group receive no configuration from a template until it is corrected"},
+		{"bus/hub/server[*]/client[*]/group", "managed fleet client", "this device receives no configuration from a template until its group assignment is corrected"},
+	} {
+		if err := config.RegisterClosedBlock(cb.path, cb.service, cb.effect); err != nil {
+			panic("BUG: managed: closed block registration " + cb.path + ": " + err.Error())
+		}
+	}
 	if err := config.RegisterLocatedTreeValidator("bus-hub-client-relay-profile", validateRelayProfiles); err != nil {
 		panic("BUG: managed: relay-profile validator registration: " + err.Error())
 	}

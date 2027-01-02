@@ -8,6 +8,10 @@ module ze-plugin-conf {
 
     description "Message bus, endpoint, participant filter, and hub transport configuration for Ze.";
 
+    revision 2027-01-02 {
+        description "Add template and group lists and client group leaf under bus hub.";
+    }
+
     revision 2026-12-26 {
         description "Add network-instance leaf to bus > endpoint for pinning external endpoints to a VRF.";
     }
@@ -479,6 +483,56 @@ module ze-plugin-conf {
                             ze:help "Value of this label";
                         }
                     }
+
+                    leaf group {
+                        type leafref {
+                            path "../../../group/name";
+                        }
+                        description "Optional device group assigned to this managed client. Every server block that declares this client must assign the same group.";
+                        ze:help "Device group assigned to this managed client.";
+                    }
+                }
+            }
+
+            list template {
+                key "name";
+                ze:no-override;
+                description "Named configuration templates rendered per managed device group. At most 256 entries, enforced by the hub model check so startup keeps the hub running on overflow.";
+                ze:help "Named configuration templates for managed devices.";
+
+                leaf name {
+                    type string;
+                    description "Template name (1 to 64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit). Checked by the hub model validator.";
+                    ze:help "Template name.";
+                }
+
+                leaf source {
+                    type string;
+                    mandatory true;
+                    ze:config-template;
+                    description "Configuration text with placeholders ({{.DeviceName}}, {{.Group}}, {{.Labels.<key>}}), 1 byte to 64 KiB. Secrets must be encoded ($9$ or bcrypt hash); clear secrets and display placeholders are refused.";
+                    ze:help "Configuration template source text.";
+                }
+            }
+
+            list group {
+                key "name";
+                ze:no-override;
+                description "Named managed device groups assigning an optional configuration template. At most 1024 entries, enforced by the hub model check.";
+                ze:help "Named managed device groups.";
+
+                leaf name {
+                    type string;
+                    description "Group name (1 to 64 ASCII letters, digits, '.', '_' or '-', starting with a letter or digit). Checked by the hub model validator.";
+                    ze:help "Group name.";
+                }
+
+                leaf template {
+                    type leafref {
+                        path "../../template/name";
+                    }
+                    description "Optional template assigned to members of this group. A group with no template gives its members no configuration.";
+                    ze:help "Template name assigned to this group.";
                 }
             }
 

@@ -1319,6 +1319,22 @@ func ExtractHubConfig(tree *Tree) (plugin.HubConfig, error) {
 		hub.Clients = append(hub.Clients, cli)
 	}
 
+	for _, entry := range hubContainer.GetListOrdered("template") {
+		source, _ := entry.Value.Get("source")
+		hub.Templates = append(hub.Templates, plugin.HubTemplateConfig{
+			Name:   entry.Key,
+			Source: source,
+		})
+	}
+
+	for _, entry := range hubContainer.GetListOrdered("group") {
+		tmpl, _ := entry.Value.Get("template")
+		hub.Groups = append(hub.Groups, plugin.HubGroupConfig{
+			Name:     entry.Key,
+			Template: tmpl,
+		})
+	}
+
 	historyContainer := hubContainer.GetContainer("history")
 	if historyContainer != nil {
 		historyCfg, err := extractHubHistoryConfig(historyContainer)
@@ -1649,6 +1665,12 @@ func extractHubServerConfig(name string, tree *Tree, labels map[string]map[strin
 				return srv, fmt.Errorf("client %q: secret too short: minimum %d characters, got %d", clientName, minTokenLength, len(clientSecret))
 			}
 			srv.Clients[clientName] = clientSecret
+			if group, ok := clientTree.Get("group"); ok && group != "" {
+				if srv.ClientGroups == nil {
+					srv.ClientGroups = make(map[string]string)
+				}
+				srv.ClientGroups[clientName] = group
+			}
 			if values := labels[clientName]; len(values) > 0 {
 				if srv.ClientLabels == nil {
 					srv.ClientLabels = make(map[string]map[string]string)
@@ -1751,6 +1773,172 @@ func managedClientLabelAgreement(client, first, other string, want, got map[stri
 		}
 	}
 	return nil
+}
+
+// ValidHubTemplateOrGroupName reports whether name satisfies the hub template
+// and group naming rule: 1 to 64 ASCII letters, digits, '.', '_' or '-', starting
+// with a letter or digit.
+func ValidHubTemplateOrGroupName(name string) bool {
+	if name == "" {
+		return false
+	}
+	if len(name) > 64 {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		isAlnum := ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9')
+		if i == 0 {
+			if !isAlnum {
+				return false
+			}
+			continue
+		}
+		if !isAlnum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isTemplateModelNameListPath(kind, key string) string {
+	return "bus/hub/" + kind + "[" + key + "]"
+}
+
+// ValidateHubTemplateModel validates bus hub template and group names, list
+// bounds (256 templates, 1024 groups), references, and per-client group
+// agreement across hub server blocks, returning each refusal located at its
+// failing block or leaf.
+func ValidateHubTemplateModel(tree *Tree) []TreeFailure {
+	if tree == nil {
+		return nil
+	}
+	hub := tree.GetContainerPath("bus/hub")
+	if hub == nil {
+		return nil
+	}
+
+	var failures []TreeFailure
+	templateSet := validateHubTemplateEntries(hub, &failures)
+	groupSet := validateHubGroupEntries(hub, templateSet, &failures)
+	validateHubServerClientGroups(hub, groupSet, &failures)
+	return failures
+}
+
+func validateHubTemplateEntries(hub *Tree, failures *[]TreeFailure) map[string]bool {
+	templates := hub.GetListOrdered("template")
+	seen := make(map[string]bool, len(templates))
+	for i, entry := range templates {
+		seen[entry.Key] = true
+		blockPath := isTemplateModelNameListPath("template", entry.Key)
+		quoted := QuoteIfNeeded(entry.Key)
+		if !ValidHubTemplateOrGroupName(entry.Key) {
+			*failures = append(*failures, TreeFailure{
+				BlockPath: blockPath,
+				Err: opererr.New(
+					"invalid hub template name "+quoted,
+					"a template name must have 1 to 64 characters from letters, digits, '.', '_' or '-', starting with a letter or digit",
+					"delete bus hub template "+quoted,
+				),
+			})
+		}
+		if i >= plugin.HubTemplatesMax {
+			*failures = append(*failures, TreeFailure{
+				BlockPath: blockPath,
+				Err: opererr.New(
+					"bus hub template "+quoted+" exceeds the limit of "+strconv.Itoa(plugin.HubTemplatesMax)+" templates",
+					"a hub configuration accepts at most "+strconv.Itoa(plugin.HubTemplatesMax)+" templates",
+					"delete bus hub template "+quoted,
+				),
+			})
+		}
+	}
+	return seen
+}
+
+func validateHubGroupEntries(hub *Tree, templateSet map[string]bool, failures *[]TreeFailure) map[string]bool {
+	groups := hub.GetListOrdered("group")
+	seen := make(map[string]bool, len(groups))
+	for i, entry := range groups {
+		seen[entry.Key] = true
+		blockPath := isTemplateModelNameListPath("group", entry.Key)
+		quoted := QuoteIfNeeded(entry.Key)
+		if !ValidHubTemplateOrGroupName(entry.Key) {
+			*failures = append(*failures, TreeFailure{
+				BlockPath: blockPath,
+				Err: opererr.New(
+					"invalid hub group name "+quoted,
+					"a group name must have 1 to 64 characters from letters, digits, '.', '_' or '-', starting with a letter or digit",
+					"delete bus hub group "+quoted,
+				),
+			})
+		}
+		if i >= plugin.HubGroupsMax {
+			*failures = append(*failures, TreeFailure{
+				BlockPath: blockPath,
+				Err: opererr.New(
+					"bus hub group "+quoted+" exceeds the limit of "+strconv.Itoa(plugin.HubGroupsMax)+" groups",
+					"a hub configuration accepts at most "+strconv.Itoa(plugin.HubGroupsMax)+" groups",
+					"delete bus hub group "+quoted,
+				),
+			})
+		}
+		if tmpl, ok := entry.Value.Get("template"); ok && tmpl != "" && !templateSet[tmpl] {
+			*failures = append(*failures, TreeFailure{
+				BlockPath: blockPath + "/template",
+				Err: opererr.New(
+					"hub group "+quoted+" names unknown template "+QuoteIfNeeded(tmpl),
+					"the referenced template does not exist under bus hub template",
+					"delete bus hub group "+quoted+" template",
+				),
+			})
+		}
+	}
+	return seen
+}
+
+func validateHubServerClientGroups(hub *Tree, groupSet map[string]bool, failures *[]TreeFailure) {
+	firstBlock := make(map[string]string)
+	firstGroup := make(map[string]string)
+	for _, block := range hub.GetListOrdered("server") {
+		for _, client := range block.Value.GetListOrdered("client") {
+			group, _ := client.Value.Get("group")
+			leafPath := "bus/hub/server[" + block.Key + "]/client[" + client.Key + "]/group"
+			if group != "" && !groupSet[group] {
+				*failures = append(*failures, TreeFailure{
+					BlockPath: leafPath,
+					Err: opererr.New(
+						"hub client "+QuoteIfNeeded(client.Key)+" names unknown group "+QuoteIfNeeded(group),
+						"the referenced group does not exist under bus hub group",
+						"delete "+managedClientConfigPath(block.Key, client.Key)+" group",
+					),
+				})
+			}
+			prevBlock, seen := firstBlock[client.Key]
+			if !seen {
+				firstBlock[client.Key] = block.Key
+				firstGroup[client.Key] = group
+				continue
+			}
+			wantGroup := firstGroup[client.Key]
+			if wantGroup == group {
+				continue
+			}
+			fix := "delete " + managedClientConfigPath(block.Key, client.Key) + " group"
+			if wantGroup != "" {
+				fix = "set " + managedClientConfigPath(block.Key, client.Key) + " group " + QuoteIfNeeded(wantGroup)
+			}
+			*failures = append(*failures, TreeFailure{
+				BlockPath: leafPath,
+				Err: opererr.New(
+					"group for client "+QuoteIfNeeded(client.Key)+" differs between hub servers "+
+						QuoteIfNeeded(prevBlock)+" and "+QuoteIfNeeded(block.Key),
+					"each server that declares a device must assign it the same group",
+					fix,
+				),
+			})
+		}
+	}
 }
 
 // APIListenConfig holds one parsed api-server listen endpoint.

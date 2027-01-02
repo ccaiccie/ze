@@ -1509,6 +1509,21 @@ blocks. A client listed under several blocks must have the same label keys
 and values in each block.
 <!-- source: internal/component/config/loader_extract.go -- readManagedClientLabels, managedClientLabelAgreement -->
 
+### Hub templates and device groups
+
+In `bus hub`, `template <name> { source "..."; }` defines up to 256 reusable
+configuration templates (`ze:no-override`, with `source` marked
+`ze:config-template`), `group <name> { template <tmpl>; }` defines up to 1,024
+device groups (`ze:no-override`, with an optional `template` leafref to
+`bus hub template`), and `bus hub server <srv> client <cli> group <grp>`
+assigns a device to one group via a `leafref` to `bus hub group`. A template or
+group name holds 1 to 64 ASCII letters, digits, `.`, `_` and `-`, starting with a
+letter or digit. Every server block that declares the same client must assign
+that client the same group (or omit `group` on every block).
+<!-- source: internal/component/plugin/yang/ze-plugin-conf.yang -- bus hub template, bus hub group, client group -->
+<!-- source: internal/component/config/loader_extract.go -- ValidateHubTemplateModel, ValidHubTemplateOrGroupName, ExtractHubConfig -->
+<!-- test: internal/component/config/loader_extract_template_test.go TestExtractHubTemplates, TestExtractHubGroupDisagreement, TestTemplateNameRule -->
+
 ### dns-source (resolver source lists)
 
 Every consumer that hands resolver addresses on writes one shared container,
