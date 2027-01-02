@@ -418,3 +418,38 @@ func TestParseConfigStringValues(t *testing.T) {
 		t.Errorf("Validate: %v", err)
 	}
 }
+
+// TestValidateRejectsIPv6LinkLocalCollector checks that IPv6 link-local,
+// zoned, and unspecified collector addresses are refused at config validation,
+// while global IPv6, ULA IPv6, and IPv4 (including 169.254.1.1) remain accepted.
+//
+// VALIDATES: collector address validation refuses unroutable IPv6 link-local/zoned/unspecified addresses.
+// PREVENTS: committing a flow-export collector with fe80::1 that fails only when dialing UDP.
+func TestValidateRejectsIPv6LinkLocalCollector(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		addr    string
+		wantErr bool
+	}{
+		{"ipv6-link-local", "fe80::1", true},
+		{"ipv6-link-local-zoned", "fe80::1%eth0", true},
+		{"ipv6-unspecified", "::", true},
+		{"ipv4-unspecified", "0.0.0.0", true},
+		{"ipv6-global", "2001:db8::1", false},
+		{"ipv6-ula", "fd00::1", false},
+		{"ipv4-link-local", "169.254.1.1", false},
+		{"ipv4-unicast", "192.0.2.1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{
+				Collectors: []CollectorConfig{
+					{Name: "c1", Address: tc.addr, Port: 4739, Protocol: "ipfix", PollingInterval: 20, TemplateRefresh: 600, MaxDatagramSize: DatagramSizeDefault},
+				},
+			}
+			err := cfg.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Errorf("address %q: err = %v, wantErr = %v", tc.addr, err, tc.wantErr)
+			}
+		})
+	}
+}

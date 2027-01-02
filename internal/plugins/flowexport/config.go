@@ -366,8 +366,18 @@ func (c *CollectorConfig) validate() error {
 
 	if c.Address == "" {
 		errs = append(errs, errors.New("address is required"))
-	} else if _, err := netip.ParseAddr(c.Address); err != nil {
-		errs = append(errs, fmt.Errorf("address %q: %w", c.Address, err))
+	} else {
+		addr, err := netip.ParseAddr(c.Address)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("address %q: %w", c.Address, err))
+		case addr.Zone() != "":
+			errs = append(errs, fmt.Errorf("address %q must not include an interface zone", c.Address))
+		case addr.Unmap().Is6() && addr.Unmap().IsLinkLocalUnicast():
+			errs = append(errs, fmt.Errorf("address %q must not be an IPv6 link-local address", c.Address))
+		case addr.Unmap().IsUnspecified():
+			errs = append(errs, fmt.Errorf("address %q must not be an unspecified address", c.Address))
+		}
 	}
 
 	if c.Port < 1 || c.Port > 65535 {

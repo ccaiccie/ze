@@ -26,6 +26,8 @@ var (
 	ErrUnstatedSource = source.ErrUnstatedSource
 	// ErrUnspecifiedSource is returned when a source-address is an unspecified address (0.0.0.0, ::, ::0, ::ffff:0:0).
 	ErrUnspecifiedSource = source.ErrUnspecifiedSource
+	// ErrLinkLocalSource is returned when a source-address is an IPv6 link-local address (fe80::/10).
+	ErrLinkLocalSource = source.ErrLinkLocalSource
 	// ErrListenerSourceUnresolved is returned when SourceListener reaches a socket before resolution.
 	ErrListenerSourceUnresolved = source.ErrListenerSourceUnresolved
 	// ErrSourceFamilyMismatch is returned when a concrete source address and target address have different IP families.

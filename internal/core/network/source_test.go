@@ -103,6 +103,46 @@ func TestSourceRefusesUnspecified(t *testing.T) {
 	}
 }
 
+// TestSourceRefusesIPv6LinkLocal verifies IPv6 link-local addresses (fe80::/10)
+// are refused by ParseSourceAddress and SourceAddressFromAddr, while IPv4
+// link-local addresses (169.254.0.0/16) remain accepted.
+//
+// VALIDATES: fe80::/10 is rejected when an outbound source-address has no interface zone.
+// PREVENTS: accepting an unroutable IPv6 link-local source address at commit time,
+// or accidentally rejecting valid unzoned IPv4 169.254/16 link-local addresses.
+func TestSourceRefusesIPv6LinkLocal(t *testing.T) {
+	for _, raw := range []string{"fe80::1", "fe80::dead:beef", "FE80::1", "::ffff:169.254.1.1"} {
+		if raw == "::ffff:169.254.1.1" {
+			// IPv4-mapped IPv4 link-local unmaps to 169.254.1.1, which is valid.
+			src, err := ParseSourceAddress(raw)
+			if err != nil {
+				t.Errorf("ParseSourceAddress(%q) unexpected error: %v", raw, err)
+			} else if src.Addr() != netip.MustParseAddr("169.254.1.1") {
+				t.Errorf("ParseSourceAddress(%q) = %v, want 169.254.1.1", raw, src.Addr())
+			}
+			continue
+		}
+		if _, err := ParseSourceAddress(raw); !errors.Is(err, ErrLinkLocalSource) {
+			t.Errorf("ParseSourceAddress(%q) err = %v, want ErrLinkLocalSource", raw, err)
+		}
+		addr := netip.MustParseAddr(raw)
+		if _, err := SourceAddressFromAddr(addr); !errors.Is(err, ErrLinkLocalSource) {
+			t.Errorf("SourceAddressFromAddr(%s) err = %v, want ErrLinkLocalSource", addr, err)
+		}
+	}
+
+	src, err := ParseSourceAddress("169.254.1.1")
+	if err != nil {
+		t.Fatalf("ParseSourceAddress(169.254.1.1) unexpected error: %v", err)
+	}
+	if src.Addr() != netip.MustParseAddr("169.254.1.1") {
+		t.Fatalf("ParseSourceAddress(169.254.1.1) = %v, want 169.254.1.1", src.Addr())
+	}
+	if _, err := SourceAddressFromAddr(netip.MustParseAddr("169.254.1.1")); err != nil {
+		t.Fatalf("SourceAddressFromAddr(169.254.1.1) unexpected error: %v", err)
+	}
+}
+
 func containsWord(s, word string) bool {
 	for i := 0; i+len(word) <= len(s); i++ {
 		if s[i:i+len(word)] == word {

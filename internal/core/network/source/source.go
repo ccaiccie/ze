@@ -41,6 +41,8 @@ var (
 	ErrUnstatedSource = errors.New("source-address is not set")
 	// ErrUnspecifiedSource is returned when a source-address is an unspecified address (0.0.0.0, ::, ::0, ::ffff:0:0).
 	ErrUnspecifiedSource = errors.New("source-address must not be an unspecified address")
+	// ErrLinkLocalSource is returned when a source-address is an IPv6 link-local address (fe80::/10).
+	ErrLinkLocalSource = errors.New("source-address must not be an IPv6 link-local address")
 	// ErrListenerSourceUnresolved is returned when SourceListener reaches a socket before resolution.
 	ErrListenerSourceUnresolved = errors.New("source-address listener was not resolved to a binding address")
 	// ErrSourceFamilyMismatch is returned when a concrete source address and target address have different IP families.
@@ -79,6 +81,9 @@ func SourceAddressFromAddr(addr netip.Addr) (SourceAddress, error) {
 	if unmapped.IsUnspecified() {
 		return SourceAddress{}, unspecifiedSourceErr(addr.String())
 	}
+	if unmapped.Is6() && unmapped.IsLinkLocalUnicast() {
+		return SourceAddress{}, linkLocalSourceErr(addr.String())
+	}
 	return SourceAddress{kind: SourceAddr, addr: unmapped}, nil
 }
 
@@ -106,6 +111,9 @@ func ParseSourceAddress(text string) (SourceAddress, error) {
 	if unmapped.IsUnspecified() {
 		return SourceAddress{}, unspecifiedSourceErr(text)
 	}
+	if unmapped.Is6() && unmapped.IsLinkLocalUnicast() {
+		return SourceAddress{}, linkLocalSourceErr(text)
+	}
 	return SourceAddress{kind: SourceAddr, addr: unmapped}, nil
 }
 
@@ -113,6 +121,12 @@ func unspecifiedSourceErr(text string) error {
 	var tb textbuf.Buffer
 	tb.Str("source-address ").Str(text).Str(" means any address; use auto or an explicit address of this router")
 	return fmt.Errorf("%w: %s", ErrUnspecifiedSource, tb.String())
+}
+
+func linkLocalSourceErr(text string) error {
+	var tb textbuf.Buffer
+	tb.Str("source-address ").Str(text).Str(" is an IPv6 link-local address and requires an interface scope; use auto or a global/ULA address of this router")
+	return fmt.Errorf("%w: %s", ErrLinkLocalSource, tb.String())
 }
 
 // Kind returns the selection mode carried by s.
