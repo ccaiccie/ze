@@ -7,6 +7,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"go.fd.io/govpp/api"
 
@@ -186,3 +187,7 @@ type startupProbeChannel struct {
 func (c startupProbeChannel) CheckCompatiblity(messages ...api.Message) error {
 	return c.check(messages...)
 }
+
+// SetReplyTimeout satisfies api.Channel for startupProbeChannel and its
+// integration wrappers when Connector.NewChannel configures reply timeouts.
+func (startupProbeChannel) SetReplyTimeout(time.Duration) {}
