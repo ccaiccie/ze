@@ -4171,8 +4171,10 @@ clears the link-up flag on `<port>` and its sub-interfaces in dumps and sends on
 link-up flag and sends one `sw_interface_event` with `LINK_UP` alone for `<port>`.
 <!-- source: internal/test/vppstub/vppstub_interfaces.go -- parseVPPStubLateIface, materializeLateInterfacesLocked, parseVPPStubNoCarrier, applyCarrierState -->
 <!-- source: internal/test/fixture/vpp_fixture_firewall_mac_match.go -- vppFWFollowsMACMatch, vppFWCardArrives -->
+<!-- source: internal/test/fixture/vpp_fixture_link_carrier.go -- vppLinkFollowsTheCable -->
 <!-- test: internal/test/vppstub/vppstub_port_log_test.go TestVPPStubLateIfacesAreLoggedInOrder, TestVPPStubStaticMappingLog -->
 <!-- test: internal/test/vppstub/vppstub_carrier_test.go TestVPPStubCarrierSwitch -->
+<!-- test: test/vpp/vpp-link-follows-the-cable.ci -->
 <!-- test: internal/test/fixture/vpp_fixture_firewall_mac_match_test.go TestVPPFWNATPorts, TestVPPFWPortIndex, TestVPPFWPortsWithLobbyACL -->
 
 The shutdown question, at

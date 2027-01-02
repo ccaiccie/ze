@@ -12,8 +12,7 @@ State on 2027-01-02. Thirteen of the 14 pages are gone. The fourteenth is under
 The work in hand has its plans, and each plan has a section "State of the work". Do them
 in this order:
 
-1. `plan/release/fixes/spec-vpp-link-follows-the-cable.md`. Its judge approved it.
-   Read the sources it names, set its status to `ready`, and implement it.
+1. `spec-vpp-link-follows-the-cable`: implemented and closed (`dbe2d83509`..`81dbb27660`).
 2. `plan/release/fixes/spec-metrics-one-form-1-interfaces.md`, from phase 5.
 3. Children 2 to 5 of `plan/release/fixes/spec-metrics-one-form-0-umbrella.md`.
 

@@ -2,14 +2,14 @@
 
 | Field | Value |
 |-------|-------|
-| Status | design |
+| Status | in-progress |
 | Scope | plugin |
 | Priority | P1 |
 | Subsystem | vpp |
 | Release reason | VPP is a supported data plane of the first release. On it, a pulled cable reads as up, and the routing protocols are never told that the cable is back |
 | RFC gaps | - |
 | Depends | - |
-| Phase | - |
+| Phase | 4/4 |
 | Handoff | - |
 | Updated | 2027-01-02 |
 
@@ -523,11 +523,11 @@ With 1,000 VLANs on `uplink`, a pulled cable costs one request with 1,001 answer
 ### Assumptions
 | ID | Assumption | Basis (file/doc/user statement) | If wrong | Validated by | Status |
 |----|-----------|--------------------------------|----------|--------------|--------|
-| A-1 | A static bond keeps admin-up and loses link-up when its members go down | `docs/research/vpp-deployment-reference.md`, Facts, unverified row of 2027-01-02 | The deployment test needs another way to take a link away. The design does not change | `TestVPPLinkFollowsTheCableDeployment` | unvalidated |
-| A-2 | VPP sends an event when a bond loses its last member | the fact about a change of the link alone, which the research read for ports | No look starts, and the bond is announced late | `TestVPPLinkFollowsTheCableDeployment` | unvalidated |
-| A-3 | No commit waits for `up` or `down` | `internal/component/iface/operation.go` and `internal/component/iface/instance_operation.go` name `created`, `addr-added` and `instance-addr-added` alone | A commit that turns on a port without a cable would wait and fail | the fixtures of `test/vpp` that commit an interface, and a search at implementation | unvalidated |
-| A-4 | No consumer needs the `down` that a new interface gets today when no firewall runs on VPP | each such consumer also takes `created` (`vrffollow`, firewall, sysctl, policy routing) | A consumer misses a new interface | `./le test functional vpp` | unvalidated |
-| A-5 | VPP sends no `sw_interface_event` when an interface that is on is turned on again | not in the Facts of `docs/research/vpp-deployment-reference.md`. The judge of this design inferred it | Nothing in Ze changes: a look after such an event finds no difference. The stub then follows the fact, and the silent case stays the harder one for AC-21 | `TestVPPLinkFollowsTheCableDeployment` turns the bond on a second time and looks for an event | unvalidated |
+| A-1 | A static bond keeps admin-up and loses link-up when its members go down | `docs/research/vpp-deployment-reference.md`, Facts, unverified row of 2027-01-02 | The deployment test needs another way to take a link away. The design does not change | `TestVPPLinkFollowsTheCableDeployment` | confirmed (`TestVPPLinkFollowsTheCableDeployment` passed on VPP v26.06 in `6.87s`, observing `bond0` and `bond0.100` keep `AdminStateUp` while `State` drops to `down`) |
+| A-2 | VPP sends an event when a bond loses its last member | the fact about a change of the link alone, which the research read for ports | No look starts, and the bond is announced late | `TestVPPLinkFollowsTheCableDeployment` | confirmed (`TestVPPLinkFollowsTheCableDeployment` observed `BondEthernet0` emit `SwInterfaceEvent` `Flags=0x0` when the second member went down and `Flags=LINK_UP (0x2)` on member up) |
+| A-3 | No commit waits for `up` or `down` | `internal/component/iface/operation.go` and `internal/component/iface/instance_operation.go` name `created`, `addr-added` and `instance-addr-added` alone | A commit that turns on a port without a cable would wait and fail | the fixtures of `test/vpp` that commit an interface, and a search at implementation | confirmed (`rg` on `operation.go`/`instance_operation.go` shows zero `EventUp`/`EventDown` readiness waiters; all 83 runnable `test/vpp` scenarios pass in `4eef19f2ea`) |
+| A-4 | No consumer needs the `down` that a new interface gets today when no firewall runs on VPP | each such consumer also takes `created` (`vrffollow`, firewall, sysctl, policy routing) | A consumer misses a new interface | `./le test functional vpp` | confirmed (`./le test vpp -a` passed 83/83 runnable scenarios, 1 QEMU-only root skip, in `4eef19f2ea`, plus `TestPortWithoutACableIsSilent`) |
+| A-5 | VPP sends no `sw_interface_event` when an interface that is on is turned on again | not in the Facts of `docs/research/vpp-deployment-reference.md`. The judge of this design inferred it | Nothing in Ze changes: a look after such an event finds no difference. The stub then follows the fact, and the silent case stays the harder one for AC-21 | `TestVPPLinkFollowsTheCableDeployment` turns the bond on a second time and looks for an event | confirmed (`TestVPPLinkFollowsTheCableDeployment` saw zero `SwInterfaceEvent` within 300 ms on second `SetAdminUp("bond0")`; recorded in `docs/research/vpp-deployment-reference.md` row 821) |
 
 ### Risks
 | ID | Risk | Early signal | Mitigation / fallback |
@@ -893,3 +893,210 @@ none: the rules, the decisions about a VPP failure and the facts about VPP settl
 - [ ] Any lesson routed to its governing surface under `ai/rules/planning.md`
 - [ ] **Commit A:** code + tests + docs + edited spec + any journal rows owed by the work
 - [ ] **Commit B:** `remove <the spec's path in its bucket>` only, in the same `./le commit create` script
+
+---
+
+## Implementation Summary
+
+### What Was Implemented
+- **Phase 1 (`dbe2d83509`):** Added `--no-carrier <port>:while=<path>` (`Options.NoCarriers`, `parseVPPStubNoCarrier`, `applyCarrierState`, connection-serialized event writer) and VPP v26.06-faithful dump/event flags in `internal/test/vppstub/vppstub.go` and `vppstub_interfaces.go` (`TestVPPStubCarrierSwitch` in `vppstub_carrier_test.go`), plus the `vpp/vpp-link-follows-the-cable` fixture driver in `internal/test/fixture/vpp_fixture_link_carrier.go` and `register_vpp_firewall_wait.go`.
+- **Phase 2 (`ce25069672`):** Replaced `activeBackend`, `activeBackendName`, and `activeBackendGeneration` in `internal/component/iface/backend.go` with lock-free `atomic.Pointer[activeBackendState]` (`loadActiveBackend`, `storeActiveBackendLocked`, `storeExactActiveBackendLocked`, `bumpActiveBackendGenerationLocked`) so `resolver.onLinkEvent` (`resolve.go`) and `handleInterfaceCreatedEvent` (`register.go`) never take `backendsMu` during a reload (`TestReloadDoesNotWaitForAnInterfaceEvent`). Exported `vpp.IsWithdrawn()` in `internal/component/vpp/doctor_recovery.go` and reordered `VPPManager.runLifecycleWithOps` (`lifecycle.go`) to clear withdrawal and publish `LifecycleReady` before emitting `EventRecovered` (`TestWithdrawnIsPublishedForTheWholeWait`).
+- **Phase 3 (`4eef19f2ea`):** Added `interfaceUpFlags` / `detailsIsUp` (`internal/plugins/iface/vpp/query.go`), replaced `seenUp` and `LinkHold.ShouldSuppressDown` with `monitor.announced` and the connection-bound `runLook` / `lookOnce` worker (`internal/plugins/iface/vpp/monitor_look.go`, `monitor.go`, `delete.go`, `kept.go`, `pipe_bvi.go`, `ifacevpp.go`, `internal/component/vpp/link_hold.go`), ordered `vpp/withdrawn` and `vpp/recovered` via `lifecycleQueue` and `vppIsWithdrawn()`, updated `iface.LinkStateUp` doc comment (`internal/component/iface/iface.go`), and promoted `test/vpp/vpp-link-follows-the-cable.ci`.
+- **Phase 4 (`81dbb27660`):** Added `TestVPPLinkFollowsTheCableDeployment` in `internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go` against real VPP v26.06 (`6.87s` GREEN; `11.01s` RED counterfactual on `ce25069672`), verified Facts rows in `docs/research/vpp-deployment-reference.md` (plus row 821 for A-5), and documented the test in `docs/architecture/testing/interop.md` and `features/interfaces.md`.
+
+### Bugs Found/Fixed
+- `detailsToInfo` reported `up` from `ADMIN_UP` alone without `LINK_UP` (`internal/plugins/iface/vpp/query.go`) -> fixed with `detailsIsUp` (`TestInterfaceIsUpOnlyWithItsLink`, `test/vpp/vpp-link-follows-the-cable.ci`).
+- `handleEvent` read delta `SwInterfaceEvent.Flags` as full interface state (`Flags=0` and `LINK_UP`-only both appeared as `down`), missed VLAN children, and relied on `seenUp` / `LinkHold.ShouldSuppressDown` (`monitor.go`, `link_hold.go`) -> replaced by `runLook` / `lookOnce` diffing fresh `SwInterfaceDetails` against `m.announced` (`TestLookAnnouncesEachChangeOnce`, `TestLookReadsOnceForEveryVLAN`, `TestWaitingLinkIsAnnouncedByItsHold`, `TestLateRaiseIsAnnounced`, `TestWaitingLinkThatWasUpIsAnnouncedDownOnce`).
+- Monitor started during `vpp/withdrawn` emitted premature `up` before `vpp/recovered`, and `VPPManager` emitted `EventRecovered` before clearing `withdrawn` -> fixed by `vpp.IsWithdrawn()`, lifecycle clearing before `EventRecovered`, and `StartMonitor` + `lookOnce` checking `vppIsWithdrawn()` (`TestWithdrawnIsPublishedForTheWholeWait`, `TestNewMonitorIsSilentWhileWithdrawn`, `TestRecoveryIsReadUntilAnswered`).
+- Event subscribers `resolver.onLinkEvent` and `handleInterfaceCreatedEvent` could deadlock against `LoadBackend`/`CloseBackend` waiting for `StopMonitor`/`stopLatePortWorker` under `backendsMu` -> fixed by `atomic.Pointer[activeBackendState]` (`TestReloadDoesNotWaitForAnInterfaceEvent`).
+
+### Documentation Updates
+- `docs/architecture/iface/management.md`: updated in `ce25069672` and `4eef19f2ea` with lock-free `activeBackendState` reads and section "When an interface on VPP is up" (`<!-- source: internal/plugins/iface/vpp/query.go -- detailsIsUp, detailsToInfo -->`, `<!-- source: internal/plugins/iface/vpp/monitor_look.go -- runLook, lookOnce, ... -->`, `<!-- source: internal/plugins/iface/vpp/monitor.go -- ... -->`).
+- `docs/guide/monitoring.md`: removed stale VPP `up`-while-cable-out sentence in `4eef19f2ea`, updated anchor to `<!-- source: internal/plugins/iface/vpp/query.go -- detailsToInfo, detailsIsUp -->`.
+- `docs/features/interfaces.md`: updated in `4eef19f2ea` to remove stale DHCP pulled-cable and `ShouldSuppressDown` / `collectMissedUpsLocked` suppression wording, documenting `detailsIsUp`, `runLook`, `vpp/withdrawn`/`vpp/recovered`, and `handleTerminalDown` (`<!-- source: internal/plugins/iface/vpp/query.go -- detailsIsUp, detailsToInfo -->`, `<!-- source: internal/plugins/iface/vpp/monitor_look.go -- runLook, lookOnce -->`, `<!-- source: internal/plugins/iface/vpp/monitor.go -- handleTerminalDown, publishWithdrawn, publishRecovered -->`).
+- `docs/guide/vpp.md`: updated in `4eef19f2ea` for `ADMIN_UP && LINK_UP`, VLAN carrier propagation, restart silence, `vpp/withdrawn`/`vpp/recovered`, and terminal refusal wording.
+- `ai/digests/vpp-dataplane.md`: updated paragraph (P) in `4eef19f2ea`.
+- `docs/research/vpp-deployment-reference.md`: Facts rows verified on VPP v26.06 plus A-5 observation row in `81dbb27660`.
+- `docs/architecture/testing/interop.md`: added `TestVPPLinkFollowsTheCableDeployment` command and anchor (`<!-- source: internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go -- TestVPPLinkFollowsTheCableDeployment -->`) in `81dbb27660`.
+- `features/interfaces.md`: added `TestVPPLinkFollowsTheCableDeployment` description and anchor in `81dbb27660`; closure Commit A adds `test/vpp/vpp-link-follows-the-cable.ci` to `Real-path tests` and renews `Doc review` for `2027-01-02` covering `docs/features/interfaces.md` and `docs/guide/pppoe.md`.
+- `docs/functional-tests.md`: documented `--no-carrier <port>:while=<path>` with `vppstub_interfaces.go` source anchor and `TestVPPStubCarrierSwitch`; closure Commit A adds `vpp_fixture_link_carrier.go -- vppLinkFollowsTheCable` and `<!-- test: test/vpp/vpp-link-follows-the-cable.ci -->`.
+- `./le doc check all`: every documentation, rule, anchor, hierarchy, digest, and YANG/command check passed except 1 unrelated pre-existing wiki catalog drift failure (`internal/le/cli/catalog/catalog.go:0: the shipping wiki catalog producer and the live command catalog disagree` at row 495 `show system drift`). `./le doc check links` exited 0.
+- Public pages:
+  - `features/interfaces.md`: updated in `81dbb27660` and renewed `Doc review` in Commit A.
+  - `docs/guide/monitoring.md`: updated in `4eef19f2ea`.
+  - `docs/features/interfaces.md`: updated in `4eef19f2ea`.
+  - `docs/guide/vpp.md`: updated in `4eef19f2ea`.
+  - `docs/research/vpp-deployment-reference.md`: updated in `81dbb27660`.
+  - `docs/architecture/testing/interop.md`: updated in `81dbb27660`.
+  - Checked (read against the change, still accurate): `docs/guide/pppoe.md`, `website/compare/nos/interfaces.md`.
+  - Website-only & Comparison pages: `rg` across `website/` and `docs/comparison.md` found no stale carrier/VPP claims; only `website/compare/nos/interfaces.md` references changed files (`backend.go`, `register.go`, `ifacevpp.go`) and remains accurate (`compare: none`).
+- Wiki pages left behind until next wiki sync: owed command `./le doc pages list spec vpp-link-follows-the-cable` will confirm the exact list (sandbox blocked `../wiki/.git`); from `docs/guide/monitoring.md`, `docs/guide/vpp.md`, `docs/features/interfaces.md`, `docs/research/vpp-deployment-reference.md`, and `docs/architecture/testing/interop.md`, the corresponding synced wiki pages remain behind until wiki sync.
+
+### Deviations from Plan
+- Closure added `test/vpp/vpp-link-follows-the-cable.ci` to `features/interfaces.md` (`Real-path tests`) and renewed `features/interfaces.md` `Doc review` for `2027-01-02`, plus added the `vppLinkFollowsTheCable` source/test anchors in `docs/functional-tests.md`, which Phase 3/4 left incomplete.
+- No functional or design deviations from the approved plan; all 5 assumptions `A-1`..`A-5` were `confirmed`.
+
+## Mistake Log
+
+| Kind | What happened | What was true instead | How discovered | Action |
+|------|---------------|----------------------|----------------|--------|
+| approach | Phase 3/4 updated `docs/features/interfaces.md` and `features/interfaces.md` Description without renewing `Doc review` or adding `test/vpp/vpp-link-follows-the-cable.ci` to `Real-path tests` | An edited `Docs` page (`docs/features/interfaces.md`) requires a renewed `Doc review` on `features/interfaces.md` | Closure documentation audit (`/ze-close` Step 4 & `newsowed.go` review) | Renewed `Doc review` (`2027-01-02`) and added `test/vpp/vpp-link-follows-the-cable.ci` in `features/interfaces.md` in Commit A |
+
+## Implementation Audit
+
+### Requirements from Task
+| Requirement | Status | Location | Notes |
+|-------------|--------|----------|-------|
+| `detailsToInfo` / `GetInterface` / `GetLink` require `ADMIN_UP` and `LINK_UP` | Done | `internal/plugins/iface/vpp/query.go` (`interfaceUpFlags`, `detailsIsUp`, `detailsToInfo`) | Single `interfaceUpFlags` + `detailsIsUp` |
+| Event handling diffs `SwInterfaceDump` via coalesced connection-bound worker instead of `SwInterfaceEvent.Flags` | Done | `internal/plugins/iface/vpp/monitor.go` (`handleEvent`), `internal/plugins/iface/vpp/monitor_look.go` (`runLook`, `lookOnce`) | Removes `seenUp`; propagates port carrier to VLANs |
+| Replace `LinkHold.ShouldSuppressDown` with `m.announced` state machine | Done | `internal/component/vpp/link_hold.go` (`LinkHold`), `internal/plugins/iface/vpp/monitor.go` (`handleTerminalDown`), `monitor_look.go` (`lookOnce`) | `handleTerminalDown` emits `down` once only if never announced |
+| VPP withdrawal shared across monitor restarts and cleared before `EventRecovered` | Done | `internal/component/vpp/doctor_recovery.go` (`IsWithdrawn`), `internal/component/vpp/lifecycle.go` (`runLifecycleWithOps`), `monitor.go` (`publishWithdrawn`, `publishRecovered`), `monitor_look.go` (`enqueueWithdrawn`, `enqueueRecovered`) | `vpp.IsWithdrawn()`, `lifecycleQueue`, `publishRecovered` retry |
+| Lock-free active backend state so link/late-port subscribers do not deadlock on `backendsMu` | Done | `internal/component/iface/backend.go` (`activeBackendState`, `loadActiveBackend`), `resolve.go` (`onLinkEvent`), `register.go` (`handleInterfaceCreatedEvent`) | `atomic.Pointer[activeBackendState]` |
+
+### Acceptance Criteria
+| AC ID | Status | Demonstrated By | Notes |
+|-------|--------|-----------------|-------|
+| AC-1 | Done | `TestInterfaceIsUpOnlyWithItsLink` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `query.go` (`detailsIsUp`, `detailsToInfo`) |
+| AC-2 | Done | `TestLookAnnouncesEachChangeOnce` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `monitor_look.go` (`lookOnce`) |
+| AC-3 | Done | `TestLookAnnouncesEachChangeOnce` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `monitor_look.go` (`lookOnce`) |
+| AC-4 | Done | `TestLookReadsOnceForEveryVLAN` (`internal/plugins/iface/vpp/monitor_look_test.go`) | Single `dumpAllBound()` across port + 50 VLANs |
+| AC-5 | Done | `TestBurstEndsInTheLastState` (`internal/plugins/iface/vpp/monitor_look_test.go`) | Coalesced `lookPending` + `lookWake` |
+| AC-6 | Done | `TestUnansweredLookAnnouncesNothing` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `reportLookFailure` (`codeDoctorVPPMonitorEmit`); `m.replay` served |
+| AC-7 | Done | `TestLookSkipsAnIndexThatWasReused` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `mutSeq` + `indexMutSeq[idx]` (`monitor_look.go` `noteIndexMutatedLocked`) |
+| AC-8 | Done | `TestWaitingLinkIsAnnouncedByItsHold` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `handleTerminalDown` (`monitor.go`) |
+| AC-9 | Done | `TestPortWithoutACableIsSilent` (`internal/plugins/iface/vpp/monitor_look_test.go`) | Initial port without link stays `announcedNone` |
+| AC-10 | Done | `TestPortWithoutACableIsSilent` (`internal/plugins/iface/vpp/monitor_look_test.go`) | Restarted monitor stays silent until carrier arrives |
+| AC-11 | Done | `TestWithdrawnKeepsLinksDownUntilRecovered` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `publishWithdrawn`, `m.withdrawn`, `publishRecovered` |
+| AC-12 | Done | `TestAdoptionAnnouncesWhatChanged` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `renewAdopted` calls `m.requestLook()` |
+| AC-13 | Done | `TestMonitorThatStartsReadsTheWaitingLinks` (`internal/plugins/iface/vpp/link_hold_test.go`) | `collectMissedUpsLocked` uses `detailsIsUp` |
+| AC-14 | Done | `test/vpp/vpp-link-follows-the-cable.ci` + `vpp/vpp-link-follows-the-cable` (`internal/test/fixture/vpp_fixture_link_carrier.go`) | Verified live on `Rex Claude` (`11.1s` PASS) |
+| AC-15 | Done | `TestVPPLinkFollowsTheCableDeployment` (`internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go`) | Verified on real VPP v26.06 (`6.87s` PASS; `11.01s` RED on `ce25069672`) |
+| AC-16 | Done | `TestVPPStubCarrierSwitch` (`internal/test/vppstub/vppstub_carrier_test.go`) | `--no-carrier` + true VPP dump/event flags |
+| AC-17 | Done | `TestNewMonitorIsSilentWhileWithdrawn` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `StartMonitor` + `lookOnce` check `vppIsWithdrawn()`; `runLook` drains pending withdrawal on stop |
+| AC-18 | Done | `TestWithdrawnIsPublishedForTheWholeWait` (`internal/component/vpp/doctor_recovery_test.go`) | `IsWithdrawn()` + `LifecycleReady` before `EventRecovered` |
+| AC-19 | Done | `TestLookNeverReadsAnotherConnection` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `setConnGen`, `allowConn`, `sendDump` (`channels.go`) |
+| AC-20 | Done | `TestReloadDoesNotWaitForAnInterfaceEvent` (`internal/component/iface/resolve_test.go`) | Lock-free `loadActiveBackend()` in `resolve.go` & `register.go` |
+| AC-21 | Done | `TestLateRaiseIsAnnounced` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `lookOnce` does not skip `LinkHold` waiting links |
+| AC-22 | Done | `TestWaitingLinkThatWasUpIsAnnouncedDownOnce` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `handleTerminalDown` skips already-`announced` index |
+| AC-23 | Done | `TestLookLeavesAMissingIndexToItsDeletion` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `lookOnce` emits nothing for indices absent from dump |
+| AC-24 | Done | `TestRecoveryIsReadUntilAnswered` (`internal/plugins/iface/vpp/monitor_look_test.go`) | `keepRecoveryOwed` retries until full list + address read succeeds |
+| AC-25 | Done | `TestPortWithoutACableIsSilent` (`internal/plugins/iface/vpp/monitor_look_test.go`) | Late port without carrier emits no `down` until cable arrives and leaves |
+
+### Tests from TDD Plan
+| Test | Status | Location | Notes |
+|------|--------|----------|-------|
+| `TestInterfaceIsUpOnlyWithItsLink` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 (`2/2` pkgs) |
+| `TestLookAnnouncesEachChangeOnce` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestLookReadsOnceForEveryVLAN` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestBurstEndsInTheLastState` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestUnansweredLookAnnouncesNothing` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestLookSkipsAnIndexThatWasReused` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestWaitingLinkIsAnnouncedByItsHold` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestPortWithoutACableIsSilent` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestWithdrawnKeepsLinksDownUntilRecovered` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestAdoptionAnnouncesWhatChanged` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestMonitorThatStartsReadsTheWaitingLinks` | Done | `internal/plugins/iface/vpp/link_hold_test.go` | Passed in Phase 3 |
+| `TestVPPStubCarrierSwitch` | Done | `internal/test/vppstub/vppstub_carrier_test.go` | Passed in Phase 1 |
+| `TestNewMonitorIsSilentWhileWithdrawn` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestWithdrawnIsPublishedForTheWholeWait` | Done | `internal/component/vpp/doctor_recovery_test.go` | Passed in Phase 2 & 3 |
+| `TestLookNeverReadsAnotherConnection` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestReloadDoesNotWaitForAnInterfaceEvent` | Done | `internal/component/iface/resolve_test.go` | Passed in Phase 2 |
+| `TestLateRaiseIsAnnounced` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestWaitingLinkThatWasUpIsAnnouncedDownOnce` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestLookLeavesAMissingIndexToItsDeletion` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `TestRecoveryIsReadUntilAnswered` | Done | `internal/plugins/iface/vpp/monitor_look_test.go` | Passed in Phase 3 |
+| `vpp-link-follows-the-cable` | Done | `test/vpp/vpp-link-follows-the-cable.ci` + `internal/test/fixture/vpp_fixture_link_carrier.go` | Passed on `Rex Claude` (`11.1s`) |
+| `TestVPPLinkFollowsTheCableDeployment` | Done | `internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go` | Passed on real VPP v26.06 (`6.87s`) |
+
+### Files from Plan
+| File | Status | Notes |
+|------|--------|-------|
+| `internal/test/vppstub/vppstub.go`, `vppstub_interfaces.go`, `vppstub_carrier_test.go` | Done | Phase 1 (`dbe2d83509`) |
+| `internal/test/fixture/register_vpp_firewall_wait.go`, `vpp_fixture_firewall_wait.go`, `vpp_fixture_link_carrier.go` | Done | Phase 1 (`dbe2d83509`) |
+| `internal/component/iface/{backend,backend_switch,native_access,register,register_reload_conformance,resolve,resolve_backend,resolve_kernel,iface}.go` + `*_test.go` | Done | Phase 2 (`ce25069672`) & Phase 3 (`4eef19f2ea`) |
+| `internal/component/vpp/{doctor_recovery,lifecycle,link_hold}.go` + `*_test.go` | Done | Phase 2 (`ce25069672`) & Phase 3 (`4eef19f2ea`) |
+| `internal/plugins/iface/vpp/{monitor,monitor_look,query,delete,kept,ifacevpp,pipe_bvi}.go` + `*_test.go` | Done | Phase 3 (`4eef19f2ea`) |
+| `test/vpp/vpp-link-follows-the-cable.ci` | Done | Phase 3 (`4eef19f2ea`) |
+| `internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go` | Done | Phase 4 (`81dbb27660`) |
+| `docs/{guide/monitoring,guide/vpp,features/interfaces,architecture/iface/management,architecture/testing/interop,research/vpp-deployment-reference,functional-tests}.md`, `ai/digests/vpp-dataplane.md`, `features/interfaces.md` | Done | Phases 2–4 + Commit A closure updates |
+| `website/changes/fragments/vpp-link-follows-the-cable.md`, external citation updates, and 3 handover skeletons | Done | Commit A |
+
+### Audit Summary
+- **Total items:** 5 Task requirements, 25 ACs, 22 tests (20 unit + 1 functional `.ci` + 1 real-VPP deployment integration test)
+- **Done:** 5/5 requirements, 25/25 ACs, 22/22 tests
+- **Partial:** 0
+- **Skipped:** 0
+- **Changed:** 0
+
+## Goal Validation (BLOCKING)
+
+| Goal (from Task) | Evidence Type | Concrete Evidence |
+|------------------|---------------|-------------------|
+| VPP operational `up` requires `ADMIN_UP` and `LINK_UP` (`show interface`, metric, web, `GetLink`) | Unit + functional + deployment | `TestInterfaceIsUpOnlyWithItsLink` (`detailsIsUp`, `detailsToInfo`); `test/vpp/vpp-link-follows-the-cable.ci` PASS (`11.1s`) showing `show interface` `down` then `up`; `TestVPPLinkFollowsTheCableDeployment` PASS (`6.87s`, RED on `ce25069672` `11.01s`) |
+| Pulling and restoring cable emits `interface/down` once then `interface/up` once for port/bond and its VLANs, withdrawing/restoring borrowed unnumbered `/32` | Unit + functional + deployment | `TestLookAnnouncesEachChangeOnce`; `test/vpp/vpp-link-follows-the-cable.ci` verifies `uplink` + `uplink.100` down/up counts and `lan0` borrowed `/32` del/add; `TestVPPLinkFollowsTheCableDeployment` proves `bond0` + `bond0.100` events on real VPP v26.06 |
+| Monitors starting during `vpp/withdrawn` wait stay silent until `vpp/recovered`, and `IsWithdrawn()` clears before `EventRecovered` | Unit | `TestWithdrawnIsPublishedForTheWholeWait` (`doctor_recovery_test.go:557`), `TestNewMonitorIsSilentWhileWithdrawn` (`monitor_look_test.go:1012`), `TestRecoveryIsReadUntilAnswered` (`monitor_look_test.go:1438`) |
+| Backend reload under `backendsMu` never deadlocks against link-event or late-port subscribers | Unit | `TestReloadDoesNotWaitForAnInterfaceEvent` (`resolve_test.go:958`) covering both `resolver.onLinkEvent` and `handleInterfaceCreatedEvent` |
+
+## Work Not Done
+
+| What was not done | Why | The spec that now owns it |
+|-------------------|-----|---------------------------|
+| Withdraw announced interfaces/addresses when `vpp/withdrawn` occurs during reload monitor gap or mid-apply crash after restart (`Known Limitations` bullets 7–8) | Out of scope for the approved monitor-look design; needs external announced-state store on `vppBackendImpl` parallel to `activeWaitedWithoutMonitor` | `plan/release/fixes/spec-vpp-link-follows-the-cable-withdrawn-outside-monitor.md` |
+| Detect externally deleted VPP interfaces on dropped GoVPP notification and preserve configured name past `evictMissingLocked` (`Known Limitations` bullets 4–5) | `lookOnce` intentionally leaves absent indices to `ev.Deleted` (`AC-23`) and `evictMissingLocked` removes `b.names` first | `plan/release/fixes/spec-vpp-link-follows-the-cable-external-deletion.md` |
+| Check operational link/VPP withdrawal state in OSPF and IS-IS 30s `RescanInterfaces` (`Known Limitations` bullet 6) | Shared OSPF/IS-IS transport behavior (`RescanInterfaces`) outside VPP interface monitor | `plan/release/fixes/spec-vpp-link-follows-the-cable-rescan-link-check.md` |
+
+## Review Gate
+
+| Field | Value |
+|-------|-------|
+| Artifact | `tmp/review/vpp-link-follows-the-cable-5e098941-0587-4e23-86c9-9d48505788bc.md` |
+| `./le spec review check` | clean (63 code files, verdict=clean) |
+| Rounds | 1 |
+| Reviewer lenses used | logic+wiring, concurrency+style, docs+design-documents+spec-completeness |
+
+### Run 1 (`/ze-review` + `/ze-review-spec` independent pass over `dbe2d83509`, `ce25069672`, `4eef19f2ea`, `81dbb27660`, `5d15c64fc0`, working-tree `backend_switch*`, and Commit A edits)
+- Pre-checks: `./le test weakened check base origin/main` and `./le repo check` report zero findings in any file touched by `vpp-link-follows-the-cable` (5 test-weakening and 55 repo-check issues exist only in unrelated concurrent dirty files).
+- Wiring & spec completeness: all 25 ACs, 22 planned tests, and changed directories map cleanly to `## Subsystems changed`, producing functions, and callers (`detailsIsUp`, `runLook`/`lookOnce`, `vpp.IsWithdrawn`, `loadActiveBackend`, `vppLinkFollowsTheCable`).
+- Added `Spec-work` / concurrent diff check: inspected `5d15c64fc0` (all 10+1 files across `iface/instance_metric*`, `plugin/server/dispatch_metrics*`, `instance_record.go`, `startup*.go`, `le/arch/metricform/*`) and working-tree `backend_switch.go` + `backend_switch_test.go` (`switchBack`/`leaveBackend` epoch rollback + `TestVerifyPluginConfigMapTransitionBackendSwitch`); lock ordering, `activeBackendState` / AC-20, and tests are intact with 0 blockers/issues.
+- Concurrency, logic, allocations & 7 Go style checks: `opMu` > `publicationMu` > `names.mu` preserved; `backendsMu` never acquired from event handlers; `StartMonitor` subscribes before `dumpAllBound()` and checks `vppIsWithdrawn()`; `stop()` joins `done` and `lookDone` while `runLook` drains pending withdrawal on stop; zero socket-reachable `panic()`, bounded slices/maps, minimal return types.
+- Design documents lens: verified all rows plus 5 new 2027-01-02 rows added on `docs/architecture/diagnostics/production-diagnostics.md` and `docs/architecture/config/transaction-protocol.md` against the diff (`agrees`).
+- Documentation & Public Pages fixes applied in Commit A: renewed `Doc review` and added `test/vpp/vpp-link-follows-the-cable.ci` to `features/interfaces.md`, added `vppLinkFollowsTheCable` / `vpp-link-follows-the-cable.ci` anchors to `docs/functional-tests.md`.
+- Verdict: **0 BLOCKER, 0 ISSUE, 1 NOTE** (in `monitor.go`/`monitor_look.go`, `publishWithdrawn` runs idempotently if a fresh `vpp/withdrawn` fires after startup `m.withdrawn = true`, safe and covered by `TestNewMonitorIsSilentWhileWithdrawn`).
+
+### Findings fixed
+| # | Severity | Finding | Location | Fixed by |
+|---|----------|---------|----------|----------|
+| none | - | No BLOCKER or ISSUE findings | - | - |
+
+## Pre-Commit Verification
+
+### Files Exist (ls)
+| File | Exists | Evidence |
+|------|--------|----------|
+| `internal/test/vppstub/vppstub_carrier_test.go`, `internal/test/fixture/vpp_fixture_link_carrier.go`, `internal/plugins/iface/vpp/monitor_look.go`, `internal/plugins/iface/vpp/monitor_look_test.go`, `test/vpp/vpp-link-follows-the-cable.ci`, `internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go`, `website/changes/fragments/vpp-link-follows-the-cable.md`, `plan/release/fixes/spec-vpp-link-follows-the-cable-*.md` | Yes | `ls -l` on all 10 files succeeded (`15164`, `55038`, `12349`, `7757`, `10049`, `1403`, `1188`, `1423`, `1430`, `2838` bytes) |
+
+### AC Verified (grep/test)
+| AC ID | Claim | Fresh Evidence |
+|-------|-------|----------------|
+| AC-1..AC-25 Deliverables & Tests | `interfaceUpFlags` / `detailsIsUp` is the sole `LINK_UP` production check; `seenUp`, `shouldSuppressDown`, `activeBackendName`/`activeBackendGeneration` removed; all unit tests exist and passed in Phase 1–3 | `grep -n LINK_UP internal/plugins/iface/vpp/*.go` -> `query.go:552:const interfaceUpFlags = interface_types.IF_STATUS_API_FLAG_ADMIN_UP \| interface_types.IF_STATUS_API_FLAG_LINK_UP`; `seenUp: none`; `shouldSuppressDown: none`; `activeBackendName/Generation: none`; `rg '^func Test'` matches all 20 unit + 1 deployment test |
+
+### Wiring Verified (end-to-end)
+| Entry Point | .ci File | Verified |
+|-------------|----------|----------|
+| `sw_interface_event` / `--no-carrier` + `show interface` + borrowed `/32` unnumbered | `test/vpp/vpp-link-follows-the-cable.ci` | Read `test/vpp/vpp-link-follows-the-cable.ci` (lines 1–26): runs `le test fixture vpp/vpp-link-follows-the-cable` with `needs-linux`; passed on `Rex Claude` (`11.1s`) in `4eef19f2ea` |
+| Real VPP v26.06 `active-backup` bond + VLAN | `internal/plugins/iface/vpp/link_carrier_deployment_integration_linux_test.go` | Verified `TestVPPLinkFollowsTheCableDeployment` at line 172; passed `6.87s` on VPP v26.06 (counterfactual RED `11.01s` on `ce25069672`) |
+
+### Assumptions Resolved
+| ID | Final Status | Evidence |
+|----|--------------|----------|
+| A-1 | confirmed | `TestVPPLinkFollowsTheCableDeployment` on VPP v26.06 (`6.87s` PASS): `bond0` & `bond0.100` keep `AdminStateUp` and `State=down` |
+| A-2 | confirmed | `TestVPPLinkFollowsTheCableDeployment` observed `BondEthernet0` `SwInterfaceEvent` `Flags=0x0` then `Flags=LINK_UP (0x2)` |
+| A-3 | confirmed | `rg` on `internal/component/iface/operation.go`, `instance_operation.go` shows zero `EventUp`/`EventDown` waiters; `83/83` `test/vpp` scenarios pass |
+| A-4 | confirmed | `./le test vpp -a` passed `83/83` runnable scenarios (1 QEMU-only root skip) in `4eef19f2ea` |
+| A-5 | confirmed | `TestVPPLinkFollowsTheCableDeployment` observed zero events within 300 ms on second `SetAdminUp("bond0")`; row 821 in `docs/research/vpp-deployment-reference.md` |
+
+### Documentation Verified
+| Documentation claim or category | Source evidence | Verified |
+|---------------------------------|-----------------|----------|
+| Public Pages stale claims removed & checked pages verified | `rg` on `docs/guide/monitoring.md`, `docs/features/interfaces.md`, `docs/guide/vpp.md` returned `stale public page phrases: none`; `./le doc check links` exited 0 (`1106` baselined); `./le doc check all` clean on all changed docs (`1` unrelated wiki command-catalog drift at row 495) | Yes |
+

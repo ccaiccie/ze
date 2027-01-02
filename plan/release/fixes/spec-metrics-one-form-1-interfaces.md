@@ -1309,7 +1309,7 @@ Thomas agreed to the plan of the umbrella and to its four recommendations. Once 
 
 **Owed at the closure.** Pages got new decision rows since the judge approved, so `./le spec design check` lists owed rows. The assumptions of the first table need their last status. Metrics of other sessions in the form exist already: `internal/component/bgp/plugins/adj_rib_in/refused_route_metric.go` belongs to child 2.
 
-**After this spec.** Children 2 to 5 (BGP; IPsec, OSPF and IS-IS; VPP; the other services) each get a spec and a judge. Child 3 brings Thomas one decision, with the measured time of a scrape: 75 lines or 15 for an interface without OSPF. On VPP the state of `link` follows the admin state until `plan/release/fixes/spec-vpp-link-follows-the-cable.md` is implemented. The session that wrote both proposed that one before phase 5 and told Thomas; he did not object.
+**After this spec.** Children 2 to 5 (BGP; IPsec, OSPF and IS-IS; VPP; the other services) each get a spec and a judge. Child 3 brings Thomas one decision, with the measured time of a scrape: 75 lines or 15 for an interface without OSPF. On VPP the state of `link` follows the admin state until `spec-vpp-link-follows-the-cable` is implemented. The session that wrote both proposed that one before phase 5 and told Thomas; he did not object.
 
 ## Design Insights
 - A lock around the collection of a metric does not cover the reading of its value. `Gather` reads it after the collector returned.
