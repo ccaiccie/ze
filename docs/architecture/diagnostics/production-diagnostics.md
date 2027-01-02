@@ -438,10 +438,13 @@ A plugin writes the subsystem and the status of its answer itself. The plugin se
 not read that subsystem: the report carries the name it asked for, so a faulty plugin
 cannot answer for the dataplane of another one. The monitor
 publishes only the names that `drift.Subsystems` declares, and takes an unknown
-status as `error`, so a plugin cannot add metric series. A `drifted` answer that
+status as `error`, so a plugin cannot add metric series. In Prometheus series,
+`metricDataplane` maps `fib-kernel` to `kernel` and `fib-vpp` to `vpp` while
+`show system drift` and `doctor-dataplane-drift` retain the `fib-kernel` and
+`fib-vpp` subsystem names. A `drifted` answer that
 counts no finding is published as `1`, never as `0`.
 <!-- source: internal/core/drift/monitor.go -- Start, Stop, SetInterval, Interval, sweep, expireAbsent, withdraw -->
-<!-- source: internal/core/drift/monitor_metrics.go -- SetMetricsRegistry, dataplaneState, monitorSeries, newMonitorVectors -->
+<!-- source: internal/core/drift/monitor_metrics.go -- SetMetricsRegistry, dataplaneState, monitorSeries, newMonitorVectors, metricDataplane -->
 <!-- source: internal/core/drift/drift.go -- DeclarationsChanged, watchDeclarations -->
 <!-- source: internal/component/plugin/server/startup.go -- engineStartupSink.onRunning -->
 <!-- source: internal/component/plugin/server/drift.go -- listConfiguredDriftSubsystems, driftConfiguredPlugins, registerDriftSeams, driftReportFromRPC -->
@@ -450,7 +453,7 @@ counts no finding is published as `1`, never as `0`.
 <!-- source: internal/component/plugin/server/startup_optional.go -- restoreHeldDown -->
 <!-- test: internal/core/drift/monitor_configured_test.go TestDriftSeriesOutliveAPluginThatFailedForGood, TestDriftSeriesOfARestartingPluginHaveNoGap, TestDriftSeriesOfAPluginThatNeverAnswered -->
 <!-- test: internal/component/plugin/server/drift_configured_test.go TestDriftSeriesOutliveTheRespawnLimit, TestDriftSeriesGoWithAReload, TestDriftHeldDownPluginKeepsItsDataplane, TestDriftAnswerUnderAnotherName -->
-<!-- test: internal/core/drift/monitor_series_test.go TestDriftSeriesArePresentBeforeTheFirstSweep, TestDriftSeriesFollowEachOutcome, TestDriftSeriesFollowTheInterval, TestDriftSeriesSurviveAPluginRestart, TestDriftSeriesWithoutSweeps, TestDriftSeriesComeWithALateRegistry -->
+<!-- test: internal/core/drift/monitor_series_test.go TestDriftSeriesArePresentBeforeTheFirstSweep, TestDriftSeriesFollowEachOutcome, TestDriftSeriesFollowTheInterval, TestDriftSeriesSurviveAPluginRestart, TestDriftSeriesWithoutSweeps, TestDriftSeriesComeWithALateRegistry, TestDriftSeriesMapsFIBSubsystemsToDataplaneLabels -->
 <!-- test: internal/component/plugin/server/drift_declared_test.go TestDriftMonitorLearnsOfAPlugin -->
 
 With `firewall backend vpp`, the `firewall` check answers `unavailable` once tables are

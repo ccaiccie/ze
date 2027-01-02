@@ -412,7 +412,8 @@ Ze collects host metrics once when the exporter starts and again every 30 second
 
 The [background drift checks](production-diagnostics.md#background-checks) publish
 three metrics for each dataplane that a configured plugin checks: `firewall`,
-`fib-kernel`, `fib-vpp`, `interface` or `ipsec`. In each of them, `about` is `drift`.
+`kernel` (from `fib-kernel`), `vpp` (from `fib-vpp`), `interface` or `ipsec`. In
+each of them, `about` is `drift`.
 
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
@@ -421,10 +422,10 @@ three metrics for each dataplane that a configured plugin checks: `firewall`,
 | `ze_dataplane_checks_total` | counter | `dataplane`, `about`, `result` | Background checks by result: `clean`, `drifted`, `unavailable` or `unreadable` |
 
 ```
-ze_dataplane_state{dataplane="fib-vpp",about="drift",state="drifted"} 1
-ze_dataplane_state{dataplane="fib-vpp",about="drift",state="clean"} 0
-ze_dataplane_differences{dataplane="fib-vpp",about="drift"} 3
-ze_dataplane_checks_total{dataplane="fib-vpp",about="drift",result="drifted"} 1
+ze_dataplane_state{dataplane="vpp",about="drift",state="drifted"} 1
+ze_dataplane_state{dataplane="vpp",about="drift",state="clean"} 0
+ze_dataplane_differences{dataplane="vpp",about="drift"} 3
+ze_dataplane_checks_total{dataplane="vpp",about="drift",result="drifted"} 1
 ```
 
 | State | Meaning |

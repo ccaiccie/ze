@@ -299,6 +299,22 @@ func newMonitorVectors(reg metrics.Registry) *monitorVectors {
 	}
 }
 
+// metricDataplane maps a drift subsystem name to the value of the Prometheus
+// dataplane label. The two FIB writers register as fib-kernel and fib-vpp in
+// show system drift and doctor findings, while the Prometheus metrics name
+// those dataplanes kernel and vpp to match the rest of the ze_dataplane_*
+// family (docs/plugin-development/metric-names.tsv).
+func metricDataplane(subsystem string) string {
+	switch subsystem {
+	case "fib-kernel":
+		return "kernel"
+	case "fib-vpp":
+		return "vpp"
+	default:
+		return subsystem
+	}
+}
+
 // setState writes the states one after the other, so a scrape during a change can
 // see two states that hold, or none: the registry collects the series first and
 // reads their values later. The next scrape is right, so an alert that waits with
@@ -307,10 +323,11 @@ func (v *monitorVectors) setState(name string, holds dataplaneState) {
 	if v == nil {
 		return
 	}
-	metrics.SeedGaugeSeries(v.state, 1, name, seriesAbout, string(holds))
+	dp := metricDataplane(name)
+	metrics.SeedGaugeSeries(v.state, 1, dp, seriesAbout, string(holds))
 	for _, state := range dataplaneStates {
 		if state != holds {
-			metrics.SeedGaugeSeries(v.state, 0, name, seriesAbout, string(state))
+			metrics.SeedGaugeSeries(v.state, 0, dp, seriesAbout, string(state))
 		}
 	}
 }
@@ -319,8 +336,9 @@ func (v *monitorVectors) deleteState(name string) {
 	if v == nil {
 		return
 	}
+	dp := metricDataplane(name)
 	for _, state := range dataplaneStates {
-		v.state.Delete(name, seriesAbout, string(state))
+		v.state.Delete(dp, seriesAbout, string(state))
 	}
 }
 
@@ -330,9 +348,10 @@ func (v *monitorVectors) setNumbers(name string, differences int) {
 	if v == nil {
 		return
 	}
-	metrics.SeedGaugeSeries(v.differences, float64(differences), name, seriesAbout)
+	dp := metricDataplane(name)
+	metrics.SeedGaugeSeries(v.differences, float64(differences), dp, seriesAbout)
 	for _, result := range checkResults {
-		v.checks.With(name, seriesAbout, string(result))
+		v.checks.With(dp, seriesAbout, string(result))
 	}
 }
 
@@ -340,9 +359,10 @@ func (v *monitorVectors) deleteNumbers(name string) {
 	if v == nil {
 		return
 	}
-	v.differences.Delete(name, seriesAbout)
+	dp := metricDataplane(name)
+	v.differences.Delete(dp, seriesAbout)
 	for _, result := range checkResults {
-		v.checks.Delete(name, seriesAbout, string(result))
+		v.checks.Delete(dp, seriesAbout, string(result))
 	}
 }
 
@@ -350,5 +370,5 @@ func (v *monitorVectors) countCheck(name string, result dataplaneState) {
 	if v == nil {
 		return
 	}
-	v.checks.With(name, seriesAbout, string(result)).Inc()
+	v.checks.With(metricDataplane(name), seriesAbout, string(result)).Inc()
 }

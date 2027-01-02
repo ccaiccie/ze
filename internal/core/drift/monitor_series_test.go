@@ -315,3 +315,52 @@ func TestDriftSeriesComeWithALateRegistry(t *testing.T) {
 	requireSeries(t, replaced, "a replaced registry", differencesSeries("ser-registry")+" 4")
 	requireChecks(t, replaced, "a replaced registry", "ser-registry", "0", "0", "0", "0")
 }
+
+// VALIDATES: the Prometheus dataplane label maps fib-kernel to kernel and
+// fib-vpp to vpp while leaving other subsystem names unchanged, across initial
+// seeding, check outcomes, and interval=0 withdrawal.
+// PREVENTS: Prometheus drift series keeping the internal fib-kernel / fib-vpp
+// subsystem names instead of the kernel / vpp dataplane labels used across the
+// ze_dataplane_* metric family.
+func TestDriftSeriesMapsFIBSubsystemsToDataplaneLabels(t *testing.T) {
+	kAnswer, _ := registerAnswer(t, "fib-kernel")
+	vAnswer, _ := registerAnswer(t, "fib-vpp")
+	registerAnswer(t, "firewall")
+	m, clk, timer, reg := startMonitor(t)
+
+	requireState(t, reg, "initial fib-kernel", "kernel", "not-checked")
+	requireSeries(t, reg, "initial fib-kernel", differencesSeries("kernel")+" 0")
+	requireChecks(t, reg, "initial fib-kernel", "kernel", "0", "0", "0", "0")
+
+	requireState(t, reg, "initial fib-vpp", "vpp", "not-checked")
+	requireSeries(t, reg, "initial fib-vpp", differencesSeries("vpp")+" 0")
+	requireChecks(t, reg, "initial fib-vpp", "vpp", "0", "0", "0", "0")
+
+	requireState(t, reg, "initial firewall", "firewall", "not-checked")
+
+	body := scrape(t, reg)
+	if strings.Contains(body, `dataplane="fib-kernel"`) {
+		t.Fatalf("unexpected dataplane=\"fib-kernel\" label in scrape:\n%s", body)
+	}
+	if strings.Contains(body, `dataplane="fib-vpp"`) {
+		t.Fatalf("unexpected dataplane=\"fib-vpp\" label in scrape:\n%s", body)
+	}
+
+	kAnswer.Store(&Report{Status: StatusClean})
+	vAnswer.Store(&Report{Status: StatusDrifted, Drifted: 2})
+	clk.sweep(t, timer)
+
+	requireState(t, reg, "after sweep fib-kernel", "kernel", "clean")
+	requireSeries(t, reg, "after sweep fib-kernel", differencesSeries("kernel")+" 0")
+	requireChecks(t, reg, "after sweep fib-kernel", "kernel", "1", "0", "0", "0")
+
+	requireState(t, reg, "after sweep fib-vpp", "vpp", "drifted")
+	requireSeries(t, reg, "after sweep fib-vpp", differencesSeries("vpp")+" 2")
+	requireChecks(t, reg, "after sweep fib-vpp", "vpp", "0", "1", "0", "0")
+
+	m.setInterval(0)
+	awaitState(t, reg, "kernel", "not-configured")
+	awaitState(t, reg, "vpp", "not-configured")
+	requireNoNumbers(t, reg, "checks off kernel", "kernel")
+	requireNoNumbers(t, reg, "checks off vpp", "vpp")
+}
