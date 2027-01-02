@@ -127,6 +127,11 @@ status, which RFC 6066 Section 8 permits.
 in all three encodings depending on the tool that produced them, so requiring
 one format rejects valid input.
 
+**RSA keys are capped at 8192 bits during config parsing.** Go `crypto/x509`
+and TLS handshakes reject RSA keys larger than 8192 bits, so `parseCACert` and
+`parseDeviceCert` (`checkRSAKeyBits`) reject oversized RSA public and private
+keys at commit time rather than failing later at connection time.
+
 **The store is an atomic pointer swap, not a mutex.** Readers are the show
 commands and the IPsec consumer; the writer is a config reload. Readers never
 block the writer.

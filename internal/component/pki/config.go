@@ -15,6 +15,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/ocsp"
@@ -26,7 +28,10 @@ import (
 	"github.com/ze-software/ze/internal/core/textbuf"
 )
 
-const maxNameLen = 255
+const (
+	maxNameLen    = 255
+	maxRSAKeyBits = 8192
+)
 
 var (
 	errPKICertEmpty      = errors.New("pki: certificate leaf is empty")
@@ -212,6 +217,9 @@ func parseCACert(name string, tree *config.Tree) (*CACertEntry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pki: x509 parse: %w", err)
 	}
+	if kErr := checkRSACertKey(cert, "pki ca "+name+" certificate"); kErr != nil {
+		return nil, kErr
+	}
 
 	entry := &CACertEntry{
 		Name:        name,
@@ -346,6 +354,10 @@ func parseDeviceCert(name string, tree *config.Tree) (*CertificateEntry, error) 
 	if err != nil {
 		return nil, fmt.Errorf("pki: x509 parse: %w", err)
 	}
+	certPathPrefix := "pki certificate " + name + " "
+	if kErr := checkRSACertKey(cert, certPathPrefix+"certificate"); kErr != nil {
+		return nil, kErr
+	}
 
 	entry := &CertificateEntry{
 		Name:        name,
@@ -369,6 +381,9 @@ func parseDeviceCert(name string, tree *config.Tree) (*CertificateEntry, error) 
 		interCert, iErr := x509.ParseCertificate(interDER)
 		if iErr != nil {
 			return nil, fmt.Errorf("pki: intermediate x509 parse: %w", iErr)
+		}
+		if kErr := checkRSACertKey(interCert, certPathPrefix+"intermediate"); kErr != nil {
+			return nil, kErr
 		}
 		entry.Intermediates = append(entry.Intermediates, interCert)
 		entry.RawIntermediates = append(entry.RawIntermediates, interDER)
@@ -406,6 +421,11 @@ func parseDeviceCert(name string, tree *config.Tree) (*CertificateEntry, error) 
 		privKey, kErr := parsePrivateKey(keyValue)
 		if kErr != nil {
 			return nil, kErr
+		}
+		if rsaPriv, isRSA := privKey.(*rsa.PrivateKey); isRSA {
+			if bErr := checkRSAModulusBits(rsaPriv.N, certPathPrefix+"private-key"); bErr != nil {
+				return nil, bErr
+			}
 		}
 		if err := verifyKeyMatchesCert(privKey, cert); err != nil {
 			return nil, err
@@ -485,4 +505,36 @@ func verifyKeyMatchesCert(privKey any, cert *x509.Certificate) error {
 		return errPKIKeyUnsupported
 	}
 	return nil
+}
+
+func checkRSACertKey(cert *x509.Certificate, path string) error {
+	if cert == nil {
+		return nil
+	}
+	if cert.PublicKeyAlgorithm != x509.RSA {
+		return nil
+	}
+	pub, ok := cert.PublicKey.(*rsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("pki: RSA certificate holds unexpected key type %T", cert.PublicKey)
+	}
+	return checkRSAModulusBits(pub.N, path)
+}
+
+// checkRSAModulusBits enforces the 8192-bit RSA key limit matching Go
+// crypto/x509 and TLS handshakes so oversized keys fail at config parse rather
+// than during peer authentication.
+func checkRSAModulusBits(n *big.Int, path string) error {
+	if n == nil {
+		return nil
+	}
+	bits := n.BitLen()
+	if bits <= maxRSAKeyBits {
+		return nil
+	}
+	var what, fix textbuf.Buffer
+	return opererr.New(
+		what.Str("RSA key size is ").Str(strconv.Itoa(bits)).Str(" bits, which exceeds the ").Str(strconv.Itoa(maxRSAKeyBits)).Str("-bit limit").String(),
+		"Go crypto/x509 and TLS handshakes reject RSA keys larger than 8192 bits, so storing this entry would fail at connection time",
+		fix.Str("set ").Str(path).Str(" <entry using an RSA key of at most 8192 bits, or an ECDSA or Ed25519 key>").String())
 }
