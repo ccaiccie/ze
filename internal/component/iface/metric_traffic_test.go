@@ -41,6 +41,7 @@ func isolateMetricObjects(t *testing.T) {
 		listedInterfaces.followInstances(nil)
 		listedInterfaces.devices = nil
 		listedInterfaces.tables = instanceTables{}
+		setDHCPAutoTarget("")
 		metrics.RemoveSubjectObjects(componentNameInterface)
 	}
 	forget()

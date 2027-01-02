@@ -58,10 +58,17 @@ func TestEverySubjectHasTheForm(t *testing.T) {
 	// A later phase of the spec adds its subjects here.
 	slices.Sort(ofInterface)
 	assert.Equal(t, []string{
+		"daemon/dhcp-auto",
 		"daemon/interfaces",
 		"daemon/link-resync",
 		"interface/bond",
+		"interface/delegated-prefix",
+		"interface/dhcp",
+		"interface/dhcpv6",
 		"interface/link",
+		"interface/pppoe-client",
+		"interface/pppoe-ipv6cp",
+		"interface/router-advertisement",
 		"interface/traffic",
 		"network_instance/interfaces",
 	}, ofInterface, "the subjects that the interface plugin owns")

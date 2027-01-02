@@ -45,7 +45,7 @@ var doctorDiagnosticCodes = []diagnostic.CodeMeta{
 	{
 		Code:        codeDoctorIfaceDHCPNoAddress,
 		Title:       "Interface configured for DHCP has no address",
-		Description: "The interface asks for its address by DHCP and holds none: it lost the one it had, or no server gave it one in the first minute. The message says which, since when, and the reason that Ze can see: the link, the network card, the PPPoE session, an address that could not be put on the interface, or a server that does not answer. The report ends when an address arrives or DHCP is removed from the interface. The metric `ze_iface_dhcp_address_held` is 0 for the same time. Inspect the interface with `ze show interface`.",
+		Description: "The interface asks for its address by DHCP and holds none: it lost the one it had, or no server gave it one in the first minute. The message says which, since when, and the reason that Ze can see: the link, the network card, the PPPoE session, an address that could not be put on the interface, or a server that does not answer. The report ends when an address arrives or DHCP is removed from the interface. The metrics `ze_interface_state` with `about=\"dhcp\"` or `about=\"dhcpv6\"` show `waiting` or `missing` for the same time. Inspect the interface with `ze show interface`.",
 		Examples:    []string{exampleShowDoctor, exampleShowInterface, "ze show diagnostic " + codeDoctorIfaceDHCPNoAddress},
 	},
 }

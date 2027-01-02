@@ -66,7 +66,7 @@ func TestPPPoEClientDHCPv6RunsOnSessionDevice(t *testing.T) {
 	}
 	calls := map[string]call{}
 	previous := dhcpClientFactory
-	SetDHCPClientFactory(func(ifaceName, unit string, _ ze.EventBus, v4, v6 bool, _, _ string, pd bool, pdLength int, _, duidDevice string, _ int) (DHCPStopper, error) {
+	SetDHCPClientFactory(func(ifaceName, unit string, _ ze.EventBus, v4, v6 bool, _, _ string, pd bool, pdLength int, _, duidDevice string, _ int, _, _ string) (DHCPStopper, error) {
 		calls[ifaceName+"/"+unit] = call{v4: v4, v6: v6, pd: pd, pdLength: pdLength, duidDevice: duidDevice}
 		return noopStopper{}, nil
 	})

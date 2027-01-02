@@ -137,6 +137,7 @@ func (c *DHCPClient) acquireV4(w *v4State) (*v4Lease, bool) {
 		w.refusedServer = ""
 		if !c.installV4Lease(w, lease, iface.TopicDHCPLeaseAcquired) {
 			c.notOnInterface(familyV4, heldV4Key)
+			c.settleFamily(familyV4)
 			c.retryV4(v4AcquireBackoff)
 			return nil, false
 		}

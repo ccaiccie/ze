@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/ze-software/ze/internal/component/iface"
-	"github.com/ze-software/ze/internal/core/metrics"
 	"github.com/ze-software/ze/internal/core/report"
 )
 
@@ -56,9 +55,10 @@ type familyState struct {
 	started time.Time // zero while no worker runs
 	missing time.Time // when the client was last without a lease; zero while it holds one
 	// addressed says that an address was held, and not a delegated prefix alone.
-	addressed bool
-	lost      bool // what it held is gone
-	ended     bool // the worker gave up, and nothing asks for an address any more
+	addressed    bool
+	delegatedHad bool // a delegated prefix was held at least once
+	lost         bool // what it held is gone
+	ended        bool // the worker gave up, and nothing asks for an address any more
 	// off is the addresses that a server leased and that are not on the interface,
 	// because the system refused them, each by its key in heldLeases.
 	off    map[string]bool
@@ -69,7 +69,15 @@ type familyState struct {
 func (c *DHCPClient) startFamily(f leaseFamily) {
 	now := c.clock.Now()
 	*c.family(f) = familyState{started: now, missing: now}
-	addressGauge.set(c.ifaceName, c.unit, f, 0)
+	runningDHCPClients.track(c.ifaceName, c.unit, f)
+	if f == familyV4 {
+		iface.ReportDHCPv4State(c.metricIface, c.metricUnit, iface.DHCPMetricWaiting)
+		return
+	}
+	iface.ReportDHCPv6State(c.metricIface, c.metricUnit, iface.DHCPMetricWaiting)
+	if c.config.PDRequested {
+		iface.ReportDelegatedPrefixState(c.metricIface, c.metricUnit, iface.DHCPMetricWaiting, 0)
+	}
 }
 
 func (c *DHCPClient) family(f leaseFamily) *familyState {
@@ -87,10 +95,12 @@ func (c *DHCPClient) settleFamily(f leaseFamily) {
 	if s.started.IsZero() {
 		return
 	}
-	if c.served(f, s) {
+	addr, prefixCount := c.held.holdsCount(f, s.off)
+	served := servedLeases(s, addr, prefixCount > 0)
+	if served {
 		s.missing = time.Time{}
 		s.lost = false
-		addressGauge.set(c.ifaceName, c.unit, f, 1)
+		c.reportFamilyMetrics(f, s, addr, prefixCount, true)
 		if s.raised {
 			s.raised = false
 			report.ClearWarning(reportSourceIface, codeDoctorIfaceDHCPNoAddress, c.faultSubject(f))
@@ -102,16 +112,53 @@ func (c *DHCPClient) settleFamily(f leaseFamily) {
 	if s.missing.IsZero() {
 		s.missing = c.clock.Now()
 		s.lost = true
-		addressGauge.set(c.ifaceName, c.unit, f, 0)
 	}
+	c.reportFamilyMetrics(f, s, addr, prefixCount, false)
 	c.noAddress(f)
 }
 
-// served reports whether the client has what the server gives it: an address on the
+func (c *DHCPClient) reportFamilyMetrics(f leaseFamily, s *familyState, addr bool, prefixCount int, served bool) {
+	if f == familyV4 {
+		state := iface.DHCPMetricMissing
+		if served {
+			state = iface.DHCPMetricPresent
+		} else if !s.addressed && !s.lost && !s.ended && len(s.off) == 0 {
+			state = iface.DHCPMetricWaiting
+		}
+		iface.ReportDHCPv4State(c.metricIface, c.metricUnit, state)
+		return
+	}
+	v6State := iface.DHCPMetricMissing
+	switch {
+	case addr:
+		v6State = iface.DHCPMetricPresent
+	case served:
+		v6State = iface.DHCPMetricPrefixOnly
+	case !s.addressed && !s.lost && !s.ended && len(s.off) == 0:
+		v6State = iface.DHCPMetricWaiting
+	}
+	iface.ReportDHCPv6State(c.metricIface, c.metricUnit, v6State)
+	if c.config.PDRequested {
+		s.delegatedHad = s.delegatedHad || prefixCount > 0
+		if prefixCount > 0 {
+			iface.ReportDelegatedPrefixState(c.metricIface, c.metricUnit, iface.DHCPMetricPresent, prefixCount)
+			return
+		}
+		dpState := iface.DHCPMetricWaiting
+		if s.delegatedHad {
+			dpState = iface.DHCPMetricMissing
+		}
+		if s.ended {
+			dpState = iface.DHCPMetricMissing
+		}
+		iface.ReportDelegatedPrefixState(c.metricIface, c.metricUnit, dpState, 0)
+	}
+}
+
+// servedLeases reports whether the client has what the server gives it: an address on the
 // interface, or a delegated prefix from a server that leases no address. The prefix
 // does not hide an address that is gone, or one that Ze could not put on the interface.
-func (c *DHCPClient) served(f leaseFamily, s *familyState) bool {
-	address, prefix := c.held.holds(f, s.off)
+func servedLeases(s *familyState, address, prefix bool) bool {
 	s.addressed = s.addressed || address
 	if address {
 		return true
@@ -241,59 +288,37 @@ func (c *DHCPClient) endFamilies() {
 		if s.raised {
 			report.ClearWarning(reportSourceIface, codeDoctorIfaceDHCPNoAddress, c.faultSubject(f))
 		}
-		addressGauge.drop(c.ifaceName, c.unit, f)
+		runningDHCPClients.drop(c.ifaceName, c.unit, f)
 		*s = familyState{}
 	}
 }
 
-// heldGauge is ze_iface_dhcp_address_held. The clients start with the interface
-// plugin, before the metrics registry is bound, so the values are kept and written
-// when it is. Safe for concurrent use.
-type heldGauge struct {
-	mu     sync.Mutex
-	vec    metrics.GaugeVec
-	values map[gaugeKey]float64
+type dhcpClientTracker struct {
+	mu      sync.Mutex
+	running map[dhcpHealthKey]struct{}
 }
 
-type gaugeKey struct{ iface, unit, family string }
+type dhcpHealthKey struct{ iface, unit, family string }
 
-var addressGauge heldGauge
+var runningDHCPClients dhcpClientTracker
 
-func (g *heldGauge) bind(reg metrics.Registry) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.vec = reg.GaugeVec("ze_iface_dhcp_address_held",
-		"1 while the DHCP client of the interface holds a lease of the family, 0 while it has none.",
-		[]string{"interface", "unit", "family"})
-	for k, v := range g.values {
-		g.vec.With(k.iface, k.unit, k.family).Set(v)
+func (t *dhcpClientTracker) track(ifaceName, unit string, f leaseFamily) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.running == nil {
+		t.running = map[dhcpHealthKey]struct{}{}
 	}
+	t.running[dhcpHealthKey{ifaceName, unit, f.String()}] = struct{}{}
 }
 
-func (g *heldGauge) set(ifaceName, unit string, f leaseFamily, v float64) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.values == nil {
-		g.values = map[gaugeKey]float64{}
-	}
-	g.values[gaugeKey{ifaceName, unit, f.String()}] = v
-	if g.vec != nil {
-		g.vec.With(ifaceName, unit, f.String()).Set(v)
-	}
+func (t *dhcpClientTracker) any() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.running) > 0
 }
 
-// any reports whether a DHCP client runs.
-func (g *heldGauge) any() bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return len(g.values) > 0
-}
-
-func (g *heldGauge) drop(ifaceName, unit string, f leaseFamily) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.values, gaugeKey{ifaceName, unit, f.String()})
-	if g.vec != nil {
-		g.vec.Delete(ifaceName, unit, f.String())
-	}
+func (t *dhcpClientTracker) drop(ifaceName, unit string, f leaseFamily) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.running, dhcpHealthKey{ifaceName, unit, f.String()})
 }

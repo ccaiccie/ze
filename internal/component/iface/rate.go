@@ -14,20 +14,11 @@ import (
 	"github.com/ze-software/ze/internal/core/metrics"
 )
 
-// metricLabelName is the Prometheus label whose value is the interface name.
-// It names the column, not the interface.
-const metricLabelName = "name"
-
 type ifaceMetrics struct {
 	// ownedDevices counts plugin-owned devices (macvlan) per owner. Updated
 	// by the owned-device registry (device_owner.go) on register/unregister
 	// and by the reconcile device pass.
 	ownedDevices metrics.GaugeVec
-	// delegatedPrefixes counts the delegated prefixes a pppoe-client's DHCPv6
-	// lease holds, by the client's configured name (delegated_lease.go,
-	// delegations.record). 0 says the client holds no delegation, so no LAN
-	// unit numbered from it has a /64 (RFC 9915 Section 6.3).
-	delegatedPrefixes metrics.GaugeVec
 	// backendTimeouts counts the requests that the data plane left unanswered, whoever sent
 	// them (BackendTimeouts). publishBackendTimeouts raises it.
 	backendTimeouts metrics.Counter
@@ -58,8 +49,6 @@ func bindMetricsRegistry(reg metrics.Registry) {
 	}
 	m := &ifaceMetrics{
 		ownedDevices: reg.GaugeVec("ze_iface_owned_devices", "Plugin-owned devices (macvlan) per owner", []string{"owner"}),
-		delegatedPrefixes: reg.GaugeVec("ze_iface_delegated_prefixes_held",
-			"Delegated prefixes the DHCPv6 lease of a pppoe-client holds, by client name", []string{metricLabelName}),
 		backendTimeouts: reg.Counter("ze_iface_backend_timeouts_total",
 			"Requests of the interface backend that the data plane did not answer in time"),
 	}

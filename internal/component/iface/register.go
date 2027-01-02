@@ -1110,6 +1110,9 @@ func runEngine(conn net.Conn) int {
 
 		eb := GetEventBus()
 		if eb == nil {
+			markDHCPMissing(cfg)
+			markRAMissing(cfg)
+			markPPPoEMissing(cfg)
 			log.Warn("interface plugin: no event bus configured, monitor will not start")
 			return nil
 		}
@@ -1489,6 +1492,8 @@ func runEngine(conn net.Conn) int {
 			reconcileDHCP(cfg, eb, activeDHCP, log)
 			raSeen.suppressForConfig(cfg, suppressedRA, activeRouters, raRoutePriority, eb, log)
 			dhcpMu.Unlock()
+		} else {
+			markDHCPMissing(cfg)
 		}
 		raRDNSSProducer.setTargets(cfg)
 
@@ -1858,11 +1863,11 @@ type DHCPStopper interface {
 // SetDHCPClientFactory. It returns a started DHCP client or an error.
 // The interface plugin calls this to create clients without importing
 // the ifacedhcp package.
-var dhcpClientFactory func(ifaceName string, unit string, eb ze.EventBus, v4, v6 bool, hostname, clientID string, pdRequested bool, pdLength int, duid, duidDevice string, routeMetric int) (DHCPStopper, error)
+var dhcpClientFactory func(ifaceName string, unit string, eb ze.EventBus, v4, v6 bool, hostname, clientID string, pdRequested bool, pdLength int, duid, duidDevice string, routeMetric int, metricIface, metricUnit string) (DHCPStopper, error)
 
 // SetDHCPClientFactory registers the factory function used to create
 // DHCP clients. Called from ifacedhcp's init().
-func SetDHCPClientFactory(f func(string, string, ze.EventBus, bool, bool, string, string, bool, int, string, string, int) (DHCPStopper, error)) {
+func SetDHCPClientFactory(f func(string, string, ze.EventBus, bool, bool, string, string, bool, int, string, string, int, string, string) (DHCPStopper, error)) {
 	dhcpClientFactory = f
 }
 
@@ -1889,6 +1894,9 @@ type dhcpParams struct {
 	// another one starts again, and its DHCPv6 client with it: the servers of the old lease
 	// leave the resolver of the router, or enter it.
 	instance string
+	// metricIface and metricUnit name the object whose metrics the client updates.
+	metricIface string
+	metricUnit  string
 }
 
 // dhcpEntry tracks a running DHCP client and the params it was created with.
@@ -1903,11 +1911,12 @@ type dhcpEntry struct {
 // for units that are no longer DHCP-enabled, and restarts clients whose
 // config parameters changed. Called from OnConfigure and OnConfigApply.
 func reconcileDHCP(cfg *ifaceConfig, eb ze.EventBus, active map[dhcpUnitKey]dhcpEntry, log *slog.Logger) {
+	desired := configuredDHCP(cfg)
 	if dhcpClientFactory == nil {
+		setDHCPAutoTarget("")
+		markDHCPMissing(cfg)
 		return
 	}
-
-	desired := configuredDHCP(cfg)
 
 	// Auto-discovery: if dhcp-auto is true and no explicit DHCP is configured,
 	// find the first ethernet interface and run DHCPv4 on it.
@@ -1919,7 +1928,18 @@ func reconcileDHCP(cfg *ifaceConfig, eb ze.EventBus, active map[dhcpUnitKey]dhcp
 	// another NIC. desired can no longer answer it, because desired now
 	// subtracts the disabled units.
 	if cfg.DHCPAuto && !dhcpDeclared(cfg) {
-		if name := discoverPrimaryEthernet(log); name != "" {
+		name, mac, permMAC, err := discoverPrimaryEthernetDevice(log)
+		switch {
+		case err != nil:
+			setDHCPAutoTarget("")
+			dhcpAutoSubject.SetState(metrics.ObjectName{}, dhcpAutoUnreadable)
+		case name == "":
+			setDHCPAutoTarget("")
+			dhcpAutoSubject.SetState(metrics.ObjectName{}, dhcpAutoMissing)
+		default:
+			dhcpAutoSubject.SetState(metrics.ObjectName{}, dhcpAutoPresent)
+			metricIface := resolveDHCPAutoMetricInterface(name, mac, permMAC, cfg)
+			setDHCPAutoTarget(metricIface)
 			// Bring the interface administratively UP before DHCP.
 			// Without this, the kernel cannot send DHCP packets. An
 			// interface read as up already gets no write, which would need
@@ -1934,9 +1954,14 @@ func reconcileDHCP(cfg *ifaceConfig, eb ze.EventBus, active map[dhcpUnitKey]dhcp
 			key := dhcpUnitKey{ifaceName: name, unit: dhcpAutoUnit}
 			// dhcp-auto writes no unit, so it takes the same learned-route
 			// metric an unset route-priority gives a configured one.
-			desired[key] = dhcpParams{v4: true, routePriority: defaultLearnedRouteMetric}
+			desired[key] = dhcpParams{
+				v4: true, routePriority: defaultLearnedRouteMetric,
+				metricIface: metricIface,
+			}
 			log.Info("interface: dhcp-auto discovered primary ethernet", "iface", name)
 		}
+	} else {
+		setDHCPAutoTarget("")
 	}
 
 	// Stop clients that are no longer desired or whose params changed.
@@ -1959,10 +1984,12 @@ func reconcileDHCP(cfg *ifaceConfig, eb ze.EventBus, active map[dhcpUnitKey]dhcp
 		if _, running := active[key]; running {
 			continue
 		}
-		client, err := dhcpClientFactory(key.ifaceName, key.unit, eb, p.v4, p.v6, p.hostname, p.clientID, p.pdRequested, p.pdLength, p.duid, p.duidDevice, p.routePriority)
+		markDHCPClientWaiting(p)
+		client, err := dhcpClientFactory(key.ifaceName, key.unit, eb, p.v4, p.v6, p.hostname, p.clientID, p.pdRequested, p.pdLength, p.duid, p.duidDevice, p.routePriority, p.metricIface, p.metricUnit)
 		if err != nil {
 			log.Warn("interface: DHCP client creation failed",
 				"iface", key.ifaceName, "unit", key.unit, "err", err)
+			markDHCPClientMissing(p)
 			continue
 		}
 		active[key] = dhcpEntry{client: client, params: p}
@@ -2009,6 +2036,11 @@ func dhcpDeclared(cfg *ifaceConfig) bool {
 // loaded, no ethernet). It never answers a member of a named instance, because Ze runs
 // no DHCP client there, nor a VRF device, which has a MAC address and is no port.
 func discoverPrimaryEthernet(log *slog.Logger) string {
+	first, _, _, _ := discoverPrimaryEthernetDevice(log)
+	return first
+}
+
+func discoverPrimaryEthernetDevice(log *slog.Logger) (name, mac, permMAC string, err error) {
 	infos, err := ListDefaultInstanceInterfaces()
 	// refuse-by-default: guards dhcpAutoUnit -- an empty name starts no client, and the warning says why
 	if err != nil {
@@ -2016,21 +2048,22 @@ func discoverPrimaryEthernet(log *slog.Logger) string {
 			log.Warn("interface: dhcp-auto starts no DHCP client, because Ze could not read the interfaces",
 				"err", err, "code", codeDoctorIfaceStateUnread, "fix", "ze show interface")
 		}
-		return ""
+		return "", "", "", err
 	}
-	first := ""
+	var chosen *InterfaceInfo
 	for i := range infos {
 		if infoToZeType(&infos[i]) != zeTypeEthernet {
 			continue
 		}
-		if first == "" || infos[i].Name < first {
-			first = infos[i].Name
+		if chosen == nil || infos[i].Name < chosen.Name {
+			chosen = &infos[i]
 		}
 	}
-	if first == "" {
+	if chosen == nil {
 		log.Debug("interface: dhcp-auto found no ethernet interface")
+		return "", "", "", nil
 	}
-	return first
+	return chosen.Name, chosen.MAC, chosen.PermanentMAC, nil
 }
 
 // deprioritizedMetric is the route metric applied when a link goes down.

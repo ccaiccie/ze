@@ -62,35 +62,69 @@ func requireNoFault(t *testing.T, client *DHCPClient, when string) {
 	}
 }
 
-// heldMetric is the line of ze_iface_dhcp_address_held for client as Prometheus
-// scrapes it, or empty when there is none.
+// heldMetric returns the active dhcp state for client, verifying all 6 state lines are present.
 func heldMetric(t *testing.T, reg *metrics.PrometheusRegistry, client *DHCPClient) string {
+	t.Helper()
+	return subjectState(t, reg, "dhcp", client.metricIface, client.metricUnit, 6)
+}
+
+// subjectState returns the active state (value == 1) for (about, ifaceName, unit),
+// checking that all wantStates state lines exist and exactly one is 1.
+func subjectState(t *testing.T, reg *metrics.PrometheusRegistry, about, ifaceName, unit string, wantStates int) string {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	reg.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", http.NoBody))
+	unitPart := ""
+	if unit != "" {
+		unitPart = `,unit="` + unit + `"`
+	}
+	prefix := `ze_interface_state{about="` + about + `",interface="` + ifaceName + `",state="`
+	count := 0
+	var active []string
 	for line := range strings.Lines(rec.Body.String()) {
-		if strings.HasPrefix(line, "ze_iface_dhcp_address_held{") && strings.Contains(line, `interface="`+client.ifaceName+`"`) {
-			return strings.TrimSpace(line)
+		if strings.HasPrefix(line, "ze_iface_dhcp_address_held") {
+			t.Fatalf("unexpected legacy metric %q", line)
+		}
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), prefix)
+		if !ok {
+			continue
+		}
+		stateWord, tail, hasQuote := strings.Cut(rest, `"`)
+		if !hasQuote {
+			continue
+		}
+		valuePart, ok := strings.CutPrefix(tail, unitPart+"} ")
+		if !ok {
+			continue
+		}
+		count++
+		if strings.TrimSpace(valuePart) == "1" {
+			active = append(active, stateWord)
 		}
 	}
-	return ""
+	if count != wantStates {
+		t.Fatalf("%s (%s/%s): got %d state lines, want %d\n%s", about, ifaceName, unit, count, wantStates, rec.Body.String())
+	}
+	if len(active) != 1 {
+		t.Fatalf("%s (%s/%s): active states = %v, want 1", about, ifaceName, unit, active)
+	}
+	return active[0]
 }
 
-// bindHeldMetric binds the gauge to a registry of this test alone.
-func bindHeldMetric(t *testing.T) *metrics.PrometheusRegistry {
+// bindHeldMetric enables subject objects for the rig's client and registers all subjects
+// into a fresh PrometheusRegistry for scraping.
+func bindHeldMetric(t *testing.T, client *DHCPClient) *metrics.PrometheusRegistry {
 	t.Helper()
+	cleanup := iface.EnableDHCPMetricObjectForConsumerTest(client.metricIface, client.metricUnit, client.v4, client.v6, client.config.PDRequested)
+	t.Cleanup(cleanup)
 	reg := metrics.NewPrometheusRegistry()
-	addressGauge.bind(reg)
-	t.Cleanup(func() {
-		addressGauge.mu.Lock()
-		addressGauge.vec = nil
-		addressGauge.mu.Unlock()
-	})
+	reg.RegisterSubjects()
 	return reg
 }
 
 // VALIDATES: an interface that gets no address raises one fault after the first
-// minute and not before, the metric is 0 meanwhile, and both end when a server answers.
+// minute and not before, the metric shows waiting meanwhile, and both reflect the lease once
+// a server answers; stopping the client does not remove the series.
 // PREVENTS: a router with no address that no monitoring sees, and an alarm at each start.
 func TestDHCPNoAddressIsAFaultAfterAMinute(t *testing.T) {
 	r := newV4Rig(t)
@@ -102,16 +136,18 @@ func TestDHCPNoAddressIsAFaultAfterAMinute(t *testing.T) {
 		}
 		return v4Reply{outcome: v4OutcomeNoAnswer}
 	}
+	t.Cleanup(iface.EnableDHCPMetricObjectForConsumerTest(r.client.metricIface, r.client.metricUnit, r.client.v4, r.client.v6, r.client.config.PDRequested))
 	r.startWorker()
 	r.runUntil(seconds(50))
 	requireNoFault(t, r.client, "after 50 s")
 
 	// The registry is bound after the client started, as at a start of Ze.
-	reg := bindHeldMetric(t)
+	reg := metrics.NewPrometheusRegistry()
+	reg.RegisterSubjects()
 	r.runUntil(seconds(75))
 	requireNoAddressFault(t, r.client, "got no IPv4 address by DHCP", "no DHCP server gives it one", "2026-10-18T00:00:00Z")
-	if got := heldMetric(t, reg, r.client); !strings.HasSuffix(got, " 0") {
-		t.Errorf("metric %q, want 0", got)
+	if got := heldMetric(t, reg, r.client); got != "waiting" {
+		t.Errorf("dhcp state %q, want waiting", got)
 	}
 	r.runUntil(seconds(300))
 	requireNoAddressFault(t, r.client)
@@ -119,12 +155,12 @@ func TestDHCPNoAddressIsAFaultAfterAMinute(t *testing.T) {
 	answer.Store(true)
 	r.runUntil(seconds(400))
 	requireNoFault(t, r.client, "with an address")
-	if got := heldMetric(t, reg, r.client); !strings.HasSuffix(got, " 1") {
-		t.Errorf("metric %q, want 1", got)
+	if got := heldMetric(t, reg, r.client); got != "present" {
+		t.Errorf("dhcp state %q, want present", got)
 	}
 	r.stop()
-	if got := heldMetric(t, reg, r.client); got != "" {
-		t.Errorf("metric %q after the client stopped, want none", got)
+	if got := heldMetric(t, reg, r.client); got != "present" {
+		t.Errorf("dhcp state %q after the client stopped, want present (retained)", got)
 	}
 }
 
@@ -199,6 +235,7 @@ func TestDHCPv6PrefixDoesNotHideALostAddress(t *testing.T) {
 	}
 	t.Run("address lost", func(t *testing.T) {
 		r := newV6Rig(t, dHCPConfig{PDRequested: true})
+		reg := bindHeldMetric(t, r.client)
 		r.srv.serve = func(req *dhcpv6.Message) []*dhcpv6.Message {
 			if req.MessageType != dhcpv6.MessageTypeSolicit {
 				return prefixOnly(req)
@@ -210,18 +247,30 @@ func TestDHCPv6PrefixDoesNotHideALostAddress(t *testing.T) {
 		r.startWorker()
 		r.runUntil(seconds(29))
 		requireNoFault(t, r.client, "while the address runs")
+		if got := subjectState(t, reg, "dhcpv6", r.client.metricIface, r.client.metricUnit, 7); got != "present" {
+			t.Errorf("dhcpv6 state %q while address runs, want present", got)
+		}
 		r.runUntil(seconds(45))
 		requireNoAddressFault(t, r.client, "lost its IPv6 address from DHCP")
+		if got := subjectState(t, reg, "dhcpv6", r.client.metricIface, r.client.metricUnit, 7); got != "missing" {
+			t.Errorf("dhcpv6 state %q after address lost, want missing", got)
+		}
+		if got := subjectState(t, reg, "delegated-prefix", r.client.metricIface, r.client.metricUnit, 6); got != "present" {
+			t.Errorf("delegated-prefix state %q while PD held, want present", got)
+		}
 	})
 	t.Run("prefix alone", func(t *testing.T) {
-		reg := bindHeldMetric(t)
 		r := newV6Rig(t, dHCPConfig{PDRequested: true})
+		reg := bindHeldMetric(t, r.client)
 		r.srv.serve = prefixOnly
 		r.startWorker()
 		r.runUntil(seconds(200))
 		requireNoFault(t, r.client, "with a prefix")
-		if got := heldMetric(t, reg, r.client); !strings.HasSuffix(got, " 1") {
-			t.Errorf("metric %q, want 1", got)
+		if got := subjectState(t, reg, "dhcpv6", r.client.metricIface, r.client.metricUnit, 7); got != "prefix-only" {
+			t.Errorf("dhcpv6 state %q, want prefix-only", got)
+		}
+		if got := subjectState(t, reg, "delegated-prefix", r.client.metricIface, r.client.metricUnit, 6); got != "present" {
+			t.Errorf("delegated-prefix state %q, want present", got)
 		}
 	})
 }
@@ -271,19 +320,26 @@ func TestDHCPAddressThatCannotBeInstalledIsAFault(t *testing.T) {
 	}
 	t.Run("IPv4", func(t *testing.T) {
 		r := newV4Rig(t)
+		reg := bindHeldMetric(t, r.client)
 		refuse(r.backend, errors.New("refused by the test"))
 		ack := testAck(t, loopServerA, v4LeaseInfinite, nil)
 		r.exch.acquireAnswer = func(int) v4Reply { return ackReply(ack) }
 		r.startWorker()
 		r.runUntil(seconds(5))
 		requireNoAddressFault(t, r.client, "could not put it on the interface")
+		if got := heldMetric(t, reg, r.client); got != "missing" {
+			t.Errorf("dhcp state %q when install refused, want missing", got)
+		}
 		refuse(r.backend, nil)
 		r.runUntil(seconds(60))
 		requireNoFault(t, r.client, "once installed")
+		if got := heldMetric(t, reg, r.client); got != "present" {
+			t.Errorf("dhcp state %q once installed, want present", got)
+		}
 	})
 	t.Run("IPv6 beside a prefix", func(t *testing.T) {
 		r := newV6Rig(t, dHCPConfig{PDRequested: true})
-		reg := bindHeldMetric(t)
+		reg := bindHeldMetric(t, r.client)
 		refuse(r.backend, errors.New("refused by the test"))
 		r.srv.serve = func(req *dhcpv6.Message) []*dhcpv6.Message {
 			return []*dhcpv6.Message{testV6Answer(req, dhcpv6.MessageTypeReply, v6ServerA,
@@ -293,12 +349,15 @@ func TestDHCPAddressThatCannotBeInstalledIsAFault(t *testing.T) {
 		r.startWorker()
 		r.runUntil(seconds(5))
 		requireNoAddressFault(t, r.client, "could not put it on the interface")
-		if got := heldMetric(t, reg, r.client); !strings.HasSuffix(got, " 0") {
-			t.Errorf("metric %q, want 0", got)
+		if got := subjectState(t, reg, "dhcpv6", r.client.metricIface, r.client.metricUnit, 7); got != "missing" {
+			t.Errorf("dhcpv6 state %q when install refused, want missing", got)
 		}
 		refuse(r.backend, nil)
 		r.runUntil(seconds(12))
 		requireNoFault(t, r.client, "after the renewal installed it")
+		if got := subjectState(t, reg, "dhcpv6", r.client.metricIface, r.client.metricUnit, 7); got != "present" {
+			t.Errorf("dhcpv6 state %q once installed, want present", got)
+		}
 	})
 }
 

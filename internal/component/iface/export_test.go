@@ -20,7 +20,12 @@ func SetResolverMappingForTest(logicalToOS map[string]string) {
 // the one the interface plugin calls for a unit with dhcp or dhcpv6 enabled.
 // It is nil until the ifacedhcp package is linked in.
 func DHCPClientFactoryForTest() func(string, string, ze.EventBus, bool, bool, string, string, bool, int, string, string, int) (DHCPStopper, error) {
-	return dhcpClientFactory
+	if dhcpClientFactory == nil {
+		return nil
+	}
+	return func(ifaceName, unit string, eb ze.EventBus, v4, v6 bool, hostname, clientID string, pdRequested bool, pdLength int, duid, duidDevice string, routeMetric int) (DHCPStopper, error) {
+		return dhcpClientFactory(ifaceName, unit, eb, v4, v6, hostname, clientID, pdRequested, pdLength, duid, duidDevice, routeMetric, ifaceName, unit)
+	}
 }
 
 // BindResolverEventsForTest subscribes the shared resolver to eb, the binding a

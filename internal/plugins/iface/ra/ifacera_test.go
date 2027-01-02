@@ -1,86 +1,59 @@
 package ifacera
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/ze-software/ze/internal/component/iface"
 	"github.com/ze-software/ze/internal/core/metrics"
 )
 
-// countingRegistry records what each labeled counter reached, so a metrics test
-// asserts a value rather than the absence of a panic.
-type countingRegistry struct {
-	metrics.NopRegistry
-	vecs map[string]*countingVec
+func scrapeRAMessages(t *testing.T, reg *metrics.PrometheusRegistry) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", http.NoBody))
+	return rec.Body.String()
 }
 
-type countingVec struct {
-	counts map[string]float64
-}
-
-type countingCounter struct {
-	vec   *countingVec
-	label string
-}
-
-func newCountingRegistry() *countingRegistry {
-	return &countingRegistry{vecs: make(map[string]*countingVec)}
-}
-
-func (r *countingRegistry) CounterVec(name, _ string, _ []string) metrics.CounterVec {
-	v := &countingVec{counts: make(map[string]float64)}
-	r.vecs[name] = v
-	return v
-}
-
-func (r *countingRegistry) count(name, label string) float64 {
-	v, ok := r.vecs[name]
-	if !ok {
-		return -1
-	}
-	return v.counts[label]
-}
-
-func (v *countingVec) With(labels ...string) metrics.Counter {
-	return &countingCounter{vec: v, label: labels[0]}
-}
-
-func (v *countingVec) Delete(...string) bool { return false }
-
-func (c *countingCounter) Inc()          { c.vec.counts[c.label]++ }
-func (c *countingCounter) Add(f float64) { c.vec.counts[c.label] += f }
-
-// VALIDATES: spec AC-12. Sending an advertisement increments
-// ze_iface_ra_sent_total, and answering a Router Solicitation increments both
-// that and ze_iface_ra_solicited_total, labeled by interface.
-// PREVENTS: a counter that is declared, documented, and never incremented,
-// which reads as a silent link rather than a broken counter.
+// VALIDATES: spec-metrics-one-form-1-interfaces AC-8 and AC-21. router-advertisement
+// counters exist at 0 once configured and split periodic vs solicited reasons cleanly
+// (periodic excludes solicited), with no ze_iface_ra_* metric remaining.
 func TestRASenderMetrics(t *testing.T) {
-	reg := newCountingRegistry()
-	SetMetricsRegistry(reg)
-	t.Cleanup(func() { SetMetricsRegistry(metrics.NopRegistry{}) })
+	cleanup := iface.EnableRAMetricObjectForConsumerTest([2]string{"eth0", "0"}, [2]string{"eth1", "0"})
+	t.Cleanup(cleanup)
 
-	incSent("eth0")
-	incSent("eth0")
-	incSent("eth1")
-	incSolicited("eth0")
+	reg := metrics.NewPrometheusRegistry()
+	reg.RegisterSubjects()
 
-	assert.Equal(t, float64(2), reg.count("ze_iface_ra_sent_total", "eth0"))
-	assert.Equal(t, float64(1), reg.count("ze_iface_ra_sent_total", "eth1"))
-	assert.Equal(t, float64(1), reg.count("ze_iface_ra_solicited_total", "eth0"))
-	assert.Equal(t, float64(0), reg.count("ze_iface_ra_solicited_total", "eth1"))
+	initial := scrapeRAMessages(t, reg)
+	assert.Contains(t, initial, `ze_interface_messages_total{about="router-advertisement",interface="eth0",reason="periodic",unit="0"} 0`)
+	assert.Contains(t, initial, `ze_interface_messages_total{about="router-advertisement",interface="eth0",reason="solicited",unit="0"} 0`)
+
+	iface.CountRAPeriodic("eth0", "0")
+	iface.CountRAPeriodic("eth0", "0")
+	iface.CountRAPeriodic("eth1", "0")
+	iface.CountRASolicited("eth0", "0")
+
+	body := scrapeRAMessages(t, reg)
+	assert.Contains(t, body, `ze_interface_messages_total{about="router-advertisement",interface="eth0",reason="periodic",unit="0"} 2`)
+	assert.Contains(t, body, `ze_interface_messages_total{about="router-advertisement",interface="eth0",reason="solicited",unit="0"} 1`)
+	assert.Contains(t, body, `ze_interface_messages_total{about="router-advertisement",interface="eth1",reason="periodic",unit="0"} 1`)
+	assert.Contains(t, body, `ze_interface_messages_total{about="router-advertisement",interface="eth1",reason="solicited",unit="0"} 0`)
+	assert.False(t, strings.Contains(body, "ze_iface_ra_sent_total"))
+	assert.False(t, strings.Contains(body, "ze_iface_ra_solicited_total"))
 }
 
-// VALIDATES: the counters do nothing and never panic before a registry is
-// bound, which is the state during startup and in every unit test that does
-// not ask for metrics.
-// PREVENTS: a nil registry crashing the send loop.
+// VALIDATES: counting Router Advertisements does nothing and never panics when no object
+// is enabled or no registry is bound.
 func TestRAMetricsWithoutRegistry(t *testing.T) {
-	SetMetricsRegistry(metrics.NopRegistry{})
 	require.NotPanics(t, func() {
-		incSent("eth0")
-		incSolicited("eth0")
+		iface.CountRAPeriodic("eth0", "0")
+		iface.CountRASolicited("eth0", "0")
 	})
 }

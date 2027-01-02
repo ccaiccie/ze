@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ze-software/ze/internal/core/dnssource"
+	"github.com/ze-software/ze/internal/core/metrics"
 	"github.com/ze-software/ze/internal/core/ndp"
 )
 
@@ -158,6 +159,7 @@ type raEntry struct {
 // unit's selection is published (publishRASelections).
 func reconcileRA(cfg *ifaceConfig, active map[raUnitKey]raEntry, log *slog.Logger) {
 	if raSenderFactory == nil {
+		markRAMissing(cfg)
 		return
 	}
 
@@ -199,6 +201,7 @@ func reconcileRA(cfg *ifaceConfig, active map[raUnitKey]raEntry, log *slog.Logge
 		logRDNSSSelection(log, key, &selection, &entry.rdnss)
 		entry.rdnss = selection
 		active[key] = entry
+		raSubject.SetState(metrics.ObjectName{key.ifaceName, key.unit}, raPresent)
 		if entry.spec.Equal(newSpec) {
 			continue
 		}
@@ -216,10 +219,12 @@ func reconcileRA(cfg *ifaceConfig, active map[raUnitKey]raEntry, log *slog.Logge
 		}
 		sender, err := raSenderFactory(spec)
 		if err != nil {
+			raSubject.SetState(metrics.ObjectName{key.ifaceName, key.unit}, raMissing)
 			log.Warn("interface: router advertisement sender failed to start",
 				"iface", key.ifaceName, "unit", key.unit, "error", err)
 			continue
 		}
+		raSubject.SetState(metrics.ObjectName{key.ifaceName, key.unit}, raPresent)
 		selection := selections[key]
 		logRDNSSSelection(log, key, &selection, &raRDNSSSelection{})
 		active[key] = raEntry{sender: sender, spec: spec, rdnss: selection}

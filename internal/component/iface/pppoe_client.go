@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ze-software/ze/internal/component/config/system"
+	"github.com/ze-software/ze/internal/core/metrics"
 )
 
 // PPPoE client session states.
@@ -338,11 +339,16 @@ func (c *PPPoEClient) run() {
 		delay, delayErr := c.cfg.Timing.reconnectDelay(c.attempts)
 		c.mu.Unlock()
 
+		if c.cfg.IPv6.Enabled {
+			RecordPPPoEIPv6CPOpened(c.cfg.Name, false)
+		}
 		if delayErr != nil {
+			pppoeClientSubject.SetState(metrics.ObjectName{c.cfg.Name}, pppoeMissing)
 			c.logger.Error("pppoe-client: the redial wait is invalid, so the client stops",
 				"error", delayErr, "fix", "correct the reconnect and keepalive values and commit")
 			return
 		}
+		pppoeClientSubject.SetState(metrics.ObjectName{c.cfg.Name}, pppoeDisconnected)
 
 		// The session's end carries its cause (a refused /dev/ppp, a lost
 		// carrier, a peer PADT): at Info it vanished at the default level, so a
@@ -383,6 +389,12 @@ func (c *PPPoEClient) runSession() (result error) {
 	// setTiming writes cfg.Timing from the reconcile goroutine.
 	dialCfg := c.cfg
 	c.mu.Unlock()
+	pppoeClientSubject.SetState(metrics.ObjectName{c.cfg.Name}, pppoeDiscovery)
+
+	if c.dialer == nil {
+		pppoeClientSubject.SetState(metrics.ObjectName{c.cfg.Name}, pppoeMissing)
+		return errors.New("pppoe-client: no dialer configured")
+	}
 
 	// PPPoE Discovery + LCP + Auth + NCP via the Dialer abstraction.
 	if err := c.beginNativeDial(); err != nil {
@@ -485,6 +497,7 @@ func (c *PPPoEClient) runSession() (result error) {
 	c.upSince = time.Now()
 	c.attempts = 0
 	c.mu.Unlock()
+	pppoeClientSubject.SetState(metrics.ObjectName{c.cfg.Name}, pppoeUp)
 
 	c.logger.Info("pppoe-client: session up",
 		"session-id", sess.SessionID, "iface", ifname,
@@ -764,6 +777,7 @@ func stopPPPoEClient(name string, client *PPPoEClient, active map[string]*PPPoEC
 // No registry lock spans Stop, native I/O or sessionEnded callbacks.
 func reconcilePPPoEClients(cfg *ifaceConfig, active map[string]*PPPoEClient, activeMu *sync.Mutex, log *slog.Logger, sessionEnded func(name string)) {
 	if pppoeDialerVar == nil {
+		markPPPoEMissing(cfg)
 		return
 	}
 
@@ -814,6 +828,10 @@ func reconcilePPPoEClients(cfg *ifaceConfig, active map[string]*PPPoEClient, act
 		activeMu.Unlock()
 		if exists {
 			continue
+		}
+		pppoeClientSubject.SetState(metrics.ObjectName{name}, pppoeDisconnected)
+		if entry.IPv6.Enabled {
+			RecordPPPoEIPv6CPOpened(name, false)
 		}
 		// Stop can win after publication; Start's terminal fence cannot Dial.
 		client.Start()

@@ -1,0 +1,181 @@
+# Test: accepted reload adds, keeps, and drops interfaces and toggles router-advertisement numbers.
+#
+# Question: when a reload drops lan0, keeps wan0, adds lan1, and turns
+# router-advertisement on and then back off on wan0 unit 0, do Prometheus scrapes
+# reflect every change without dropping kept interfaces or leaving stale counters?
+#
+# Why a unit test cannot decide this: unit tests call the plugin callbacks directly.
+# Only the full daemon exercises YANG reload transactions, interface creation,
+# reconcileRA starting and stopping real ICMPv6 senders, and /metrics scraping together.
+#
+# VALIDATES: spec-metrics-one-form-1-interfaces AC-7 and AC-8.
+# PREVENTS: kept interfaces disappearing on reload, dropped interfaces lingering
+#           in metrics, or router-advertisement numbers outliving disabled state.
+#
+# KERNEL STATE THIS TEST OWNS: dummy devices zerel0, zerel1, and zerel2 in this
+# test namespace.
+option=needs-linux:caps=net-admin
+option=timeout:value=120s
+
+tmpfs=stages.script:terminator=EOF_SCRIPT
+ip link add zerel0 type dummy
+ip link set zerel0 up
+ip link add zerel1 type dummy
+ip link set zerel1 up
+ip link add zerel2 type dummy
+ip link set zerel2 up
+
+# Initial config: wan0 (RA off), lan0, no lan1.
+has show metrics values => ze_interface_state{about=\"traffic\",interface=\"wan0\",state=\"present\"} 1
+has show metrics values => ze_interface_state{about=\"traffic\",interface=\"lan0\",state=\"present\"} 1
+has show metrics values => ze_interface_state{about=\"router-advertisement\",interface=\"wan0\",state=\"not-configured\",unit=\"0\"} 1
+lacks show metrics values => about=\"router-advertisement\",interface=\"wan0\",reason=\"periodic\"
+lacks show metrics values => interface=\"lan1\"
+
+# Reload 1: drop lan0, keep wan0 + enable RA, add lan1.
+reload stage1.conf
+has show metrics values => ze_interface_state{about=\"traffic\",interface=\"lan1\",state=\"present\"} 1
+has show metrics values => ze_interface_state{about=\"traffic\",interface=\"wan0\",state=\"present\"} 1
+has show metrics values => ze_interface_state{about=\"router-advertisement\",interface=\"wan0\",state=\"present\",unit=\"0\"} 1
+has show metrics values => ze_interface_messages_total{about=\"router-advertisement\",interface=\"wan0\",reason=\"periodic\",unit=\"0\"}
+has show metrics values => ze_interface_messages_total{about=\"router-advertisement\",interface=\"wan0\",reason=\"solicited\",unit=\"0\"}
+lacks show metrics values => interface=\"lan0\"
+
+# Reload 2: turn RA off on wan0; state stays not-configured and message counters go.
+reload stage2.conf
+has show metrics values => ze_interface_state{about=\"router-advertisement\",interface=\"wan0\",state=\"not-configured\",unit=\"0\"} 1
+lacks show metrics values => about=\"router-advertisement\",interface=\"wan0\",reason=\"periodic\"
+lacks show metrics values => about=\"router-advertisement\",interface=\"wan0\",reason=\"solicited\"
+say IFACE-METRICS: reload added lan1, dropped lan0, toggled RA
+EOF_SCRIPT
+
+stdin=ze-conf:terminator=EOF_CONF
+telemetry {
+	prometheus {
+		enabled true
+		server primary {
+			ip 127.0.0.1
+			port $PORT2
+		}
+	}
+}
+
+bus {
+	endpoint stages {
+		external {
+			run "le test fixture reload/live-stages stages.script"
+		}
+		encoding json
+	}
+}
+
+interface {
+	backend kernel
+
+	ethernet wan0 {
+		os-name zerel0
+		unit 0 {
+			ipv6 {
+				address [ fd00:5a::1/64 ]
+				forwarding true
+			}
+		}
+	}
+	ethernet lan0 {
+		os-name zerel1
+	}
+}
+EOF_CONF
+
+tmpfs=stage1.conf:terminator=EOF_STAGE1
+telemetry {
+	prometheus {
+		enabled true
+		server primary {
+			ip 127.0.0.1
+			port $PORT2
+		}
+	}
+}
+
+bus {
+	endpoint stages {
+		external {
+			run "le test fixture reload/live-stages stages.script"
+		}
+		encoding json
+	}
+}
+
+interface {
+	backend kernel
+
+	ethernet wan0 {
+		os-name zerel0
+		unit 0 {
+			ipv6 {
+				address [ fd00:5a::1/64 ]
+				forwarding true
+				router-advertisement {
+					enabled true
+					maximum-interval 4
+					minimum-interval 3
+					router-lifetime 1800
+					prefix fd00:5a::/64 {
+						on-link true
+						autonomous true
+						valid-lifetime 86400
+						preferred-lifetime 43200
+					}
+				}
+			}
+		}
+	}
+	ethernet lan1 {
+		os-name zerel2
+	}
+}
+EOF_STAGE1
+
+tmpfs=stage2.conf:terminator=EOF_STAGE2
+telemetry {
+	prometheus {
+		enabled true
+		server primary {
+			ip 127.0.0.1
+			port $PORT2
+		}
+	}
+}
+
+bus {
+	endpoint stages {
+		external {
+			run "le test fixture reload/live-stages stages.script"
+		}
+		encoding json
+	}
+}
+
+interface {
+	backend kernel
+
+	ethernet wan0 {
+		os-name zerel0
+		unit 0 {
+			ipv6 {
+				address [ fd00:5a::1/64 ]
+				forwarding true
+			}
+		}
+	}
+	ethernet lan1 {
+		os-name zerel2
+	}
+}
+EOF_STAGE2
+
+cmd=foreground:seq=1:exec=ze -:stdin=ze-conf:timeout=100s
+expect=stderr:contains=IFACE-METRICS: reload added lan1, dropped lan0, toggled RA
+reject=stderr:pattern=ZE-OBSERVER-FAIL
+reject=stderr:pattern=panic

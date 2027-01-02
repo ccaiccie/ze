@@ -60,10 +60,6 @@ func init() {
 	if err := registry.Register(reg); err != nil {
 		panic("BUG: iface-ra: registration failed: " + err.Error())
 	}
-	// The senders run in the interface plugin, and nothing starts the engine of this
-	// one unless the operator names it. So the metrics hook of the registration would
-	// not reach them in an ordinary configuration.
-	registry.InjectPluginMetrics("iface-ra", SetMetricsRegistry)
 
 	// The forwarding warning belongs to the package that owns the dependency,
 	// so removing this plugin removes the check with it.

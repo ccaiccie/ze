@@ -64,6 +64,7 @@ func startDaemonMetrics() {
 		subject.Reconcile([]metrics.ObjectUse{{Use: metrics.UseOn}})
 		subject.SetState(metrics.ObjectName{}, daemonPresent)
 	}
+	dhcpAutoSubject.Reconcile([]metrics.ObjectUse{{Use: metrics.UseOff}})
 }
 
 // countBlocked counts an entry of the link queue that met the lock of a commit, for the

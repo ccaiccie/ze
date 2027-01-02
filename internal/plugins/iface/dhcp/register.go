@@ -66,8 +66,7 @@ func init() {
 	// The clients run in the interface plugin, and nothing starts the engine of this
 	// one unless the operator names it. So neither the metrics hook nor the logger
 	// hook of the registration reaches them in an ordinary configuration.
-	registry.InjectPluginMetrics("iface-dhcp", addressGauge.bind)
-	health.RegisterWhen("dhcp-client", addressGauge.any, report.HealthProbeDegraded(codeDoctorIfaceDHCPNoAddress))
+	health.RegisterWhen("dhcp-client", runningDHCPClients.any, report.HealthProbeDegraded(codeDoctorIfaceDHCPNoAddress))
 }
 
 // discardLogger is the logger before the first client starts.
@@ -85,7 +84,7 @@ func startLogger() {
 // newDHCPClientFromFactory creates and starts a DHCPClient, returning it as
 // a dhcpStopper interface. This bridges the iface package's factory callback
 // to the ifacedhcp package's concrete type.
-func newDHCPClientFromFactory(ifaceName, unit string, eb ze.EventBus, v4, v6 bool, hostname, clientID string, pdRequested bool, pdLength int, duid, duidDevice string, routeMetric int) (iface.DHCPStopper, error) {
+func newDHCPClientFromFactory(ifaceName, unit string, eb ze.EventBus, v4, v6 bool, hostname, clientID string, pdRequested bool, pdLength int, duid, duidDevice string, routeMetric int, metricIface, metricUnit string) (iface.DHCPStopper, error) {
 	startLogger()
 	cfg := dHCPConfig{
 		Hostname:    hostname,
@@ -96,6 +95,8 @@ func newDHCPClientFromFactory(ifaceName, unit string, eb ze.EventBus, v4, v6 boo
 		DUIDDevice:  duidDevice,
 		Resolvers:   system.ProcessResolvers(),
 		RouteMetric: routeMetric,
+		MetricIface: metricIface,
+		MetricUnit:  metricUnit,
 	}
 	client, err := newDHCPClient(ifaceName, unit, eb, v4, v6, cfg, clock.RealClock{})
 	if err != nil {

@@ -313,30 +313,54 @@ func (l *interfaceListing) objectOfName(name string) (string, bool) {
 
 // subjectListings is one listing for each subject that it writes.
 type subjectListings struct {
-	traffic, link, bond, instances metrics.Listing
+	traffic, link, bond, dhcp, dhcpv6, delegatedPrefix, ra, pppoeClient, pppoeIPv6CP, instances metrics.Listing
 }
 
 // startListings MUST be called before the backend is asked for its devices.
 func startListings() subjectListings {
 	return subjectListings{
-		traffic:   trafficSubject.StartListing(),
-		link:      linkSubject.StartListing(),
-		bond:      bondSubject.StartListing(),
-		instances: instanceSubject.StartListing(),
+		traffic:         trafficSubject.StartListing(),
+		link:            linkSubject.StartListing(),
+		bond:            bondSubject.StartListing(),
+		dhcp:            dhcpSubject.StartListing(),
+		dhcpv6:          dhcpv6Subject.StartListing(),
+		delegatedPrefix: delegatedPrefixSubject.StartListing(),
+		ra:              raSubject.StartListing(),
+		pppoeClient:     pppoeClientSubject.StartListing(),
+		pppoeIPv6CP:     pppoeIPv6CPSubject.StartListing(),
+		instances:       instanceSubject.StartListing(),
 	}
 }
 
 // reconcile answers false when nothing may be written from the listing. The subjects change
 // together, so the first one answers for all. Only the process manager changes one alone,
 // when it takes the objects of a plugin away or puts them back. Then the next listing writes.
-func (s *subjectListings) reconcile(devices, bondDevices []metrics.ObjectUse) bool {
+func (s *subjectListings) reconcile(devices, deviceOff []metrics.ObjectUse) bool {
 	if !s.traffic.Reconcile(devices) {
 		return false
 	}
 	if !s.link.Reconcile(devices) {
 		return false
 	}
-	if !s.bond.Reconcile(bondDevices) {
+	if !s.bond.Reconcile(deviceOff) {
+		return false
+	}
+	if !s.dhcp.Reconcile(deviceOff) {
+		return false
+	}
+	if !s.dhcpv6.Reconcile(deviceOff) {
+		return false
+	}
+	if !s.delegatedPrefix.Reconcile(deviceOff) {
+		return false
+	}
+	if !s.ra.Reconcile(deviceOff) {
+		return false
+	}
+	if !s.pppoeClient.Reconcile(deviceOff) {
+		return false
+	}
+	if !s.pppoeIPv6CP.Reconcile(deviceOff) {
 		return false
 	}
 	return s.instances.Reconcile(nil) // Every instance is in the configuration.

@@ -36,6 +36,8 @@ type dHCPConfig struct {
 	DUIDDevice  string            // device whose MAC builds the DUID-LL and IAIDs (empty = the client's own device)
 	Resolvers   *system.Resolvers // resolv.conf writer the leases' DNS servers go to (nil = the process one)
 	RouteMetric int               // metric for DHCP-installed default routes (0 = kernel default)
+	MetricIface string            // logical metric interface target (empty falls back to ifaceName)
+	MetricUnit  string            // metric unit label (empty for pppoe-client and dhcp-auto)
 }
 
 // DHCPClient manages DHCP on a single interface unit.
@@ -93,6 +95,9 @@ type DHCPClient struct {
 	// v4State and v6State watch for a family without a lease (dhcp_address_fault_linux.go).
 	v4State familyState
 	v6State familyState
+
+	metricIface string
+	metricUnit  string
 }
 
 // newDHCPClient creates a DHCP client for the named interface.
@@ -112,24 +117,32 @@ func newDHCPClient(ifaceName, unit string, eventBus ze.EventBus, v4, v6 bool, cf
 	if err := iface.ValidateUnitName(ifaceName); err != nil {
 		return nil, fmt.Errorf("iface dhcp: %w", err)
 	}
+	metricIface := cfg.MetricIface
+	metricUnit := cfg.MetricUnit
+	if metricIface == "" {
+		metricIface = ifaceName
+		metricUnit = unit
+	}
 	life, lifeCancel := context.WithCancel(context.Background())
 	return &DHCPClient{
-		ifaceName:  ifaceName,
-		unit:       unit,
-		eventBus:   eventBus,
-		config:     cfg,
-		stop:       make(chan struct{}),
-		done:       make(chan struct{}),
-		life:       life,
-		lifeCancel: lifeCancel,
-		v4:         v4,
-		v6:         v6,
-		v4Owner:    "iface-dhcp-v4 " + ifaceName + " unit " + unit,
-		clock:      clk,
-		v4Exchange: nclient4Exchanger{clock: clk},
-		v6Dial:     dialV6Link,
-		v6Random:   rand.Float64,
-		v6Links:    iface.Subscribe,
+		ifaceName:   ifaceName,
+		unit:        unit,
+		eventBus:    eventBus,
+		config:      cfg,
+		stop:        make(chan struct{}),
+		done:        make(chan struct{}),
+		life:        life,
+		lifeCancel:  lifeCancel,
+		v4:          v4,
+		v6:          v6,
+		v4Owner:     "iface-dhcp-v4 " + ifaceName + " unit " + unit,
+		clock:       clk,
+		v4Exchange:  nclient4Exchanger{clock: clk},
+		v6Dial:      dialV6Link,
+		v6Random:    rand.Float64,
+		v6Links:     iface.Subscribe,
+		metricIface: metricIface,
+		metricUnit:  metricUnit,
 	}, nil
 }
 

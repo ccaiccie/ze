@@ -480,14 +480,18 @@ func TestLinkEventAllocatesNothing(t *testing.T) {
 func TestStartGivesEverySubjectItsObjects(t *testing.T) {
 	startMetricEngine(t, metricsBefore)
 	for about, subject := range map[string]*metrics.Subject{
-		"link": linkSubject, "bond": bondSubject, "network instances": instanceSubject,
-		"link-resync": linkResyncSubject, "applies": applySubject,
+		"traffic": trafficSubject, "link": linkSubject, "bond": bondSubject,
+		"dhcp": dhcpSubject, "dhcpv6": dhcpv6Subject, "delegated-prefix": delegatedPrefixSubject,
+		"router-advertisement": raSubject, "pppoe-client": pppoeClientSubject,
+		"pppoe-ipv6cp": pppoeIPv6CPSubject, "network instances": instanceSubject,
+		"link-resync": linkResyncSubject, "applies": applySubject, "dhcp-auto": dhcpAutoSubject,
 	} {
 		require.True(t, subject.Complete(), about)
 	}
 	lines := scrapeSubjects(t)
 	require.Equal(t, statePresent, lines.state(t, metricTargetDaemon, "link-resync", ""))
 	require.Equal(t, statePresent, lines.state(t, metricTargetDaemon, aboutInterfaces, ""))
+	require.Equal(t, stateNotConfigured, lines.state(t, metricTargetDaemon, aboutDHCPAuto, ""))
 	require.Positive(t, lines.number(t, appliesStartedLine))
 	require.NotEqual(t, noLines, lines.link(t, "wan0"))
 	require.NotEqual(t, noLines, lines.state(t, metricTargetInstance, aboutInterfaces, "default"))

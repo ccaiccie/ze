@@ -131,8 +131,13 @@ func (l *interfaceListing) addDevice(device string) {
 	if linkSubject.AddDevice(object, metrics.UseOn) {
 		added = true
 	}
-	if bondSubject.AddDevice(object, metrics.UseOff) {
-		added = true
+	for _, optional := range []*metrics.Subject{
+		bondSubject, dhcpSubject, dhcpv6Subject, delegatedPrefixSubject,
+		raSubject, pppoeClientSubject, pppoeIPv6CPSubject,
+	} {
+		if optional.AddDevice(object, metrics.UseOff) {
+			added = true
+		}
 	}
 	if added {
 		// A listing under an open reload gives this list again.

@@ -304,9 +304,10 @@ func (s *Sender) run(ctx context.Context, conn net.PacketConn, pc *ipv6.PacketCo
 		adv.sent(cfg)
 		state.sent++
 		state.lastSent = time.Now()
-		incSent(s.spec.Interface)
 		if solicited {
-			incSolicited(s.spec.Interface)
+			iface.CountRASolicited(s.spec.Interface, s.spec.Unit)
+		} else {
+			iface.CountRAPeriodic(s.spec.Interface, s.spec.Unit)
 		}
 	}
 

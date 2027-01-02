@@ -34,6 +34,12 @@ type configuredInterface struct {
 	// bondMembers is how many members the configuration gives it, when isBond is set.
 	isBond      bool
 	bondMembers int
+	// PPPoE client flags: a pppoe-client has no units and selects DHCPv6, PD, and IPv6CP at
+	// client level.
+	isPPPoE     bool
+	pppoeIPv6   bool
+	pppoeDHCPv6 bool
+	pppoePD     bool
 }
 
 // configuredInterfaces answers every interface of the configuration, the disabled ones
@@ -64,7 +70,12 @@ func (cfg *ifaceConfig) configuredInterfaces() []configuredInterface {
 	}
 	for i := range cfg.PPPoEClient {
 		client := &cfg.PPPoEClient[i]
-		all = append(all, configuredInterface{name: client.Name, device: client.Name, disabled: client.Disable})
+		all = append(all, configuredInterface{
+			name: client.Name, device: client.Name, disabled: client.Disable,
+			isPPPoE:     true,
+			pppoeIPv6:   client.IPv6.Enabled,
+			pppoeDHCPv6: client.IPv6.DHCPv6.Enabled, pppoePD: client.IPv6.DHCPv6.PDRequested,
+		})
 	}
 	if cfg.Loopback != nil {
 		all = append(all, configuredInterface{name: loopbackConfigName, device: "lo", units: cfg.Loopback.Units})
@@ -93,6 +104,12 @@ var interfaceSubjects = []interfaceSubject{
 	{subject: trafficSubject, objects: trafficObjects},
 	{subject: linkSubject, objects: linkObjects},
 	{subject: bondSubject, objects: bondObjects},
+	{subject: dhcpSubject, objects: dhcpObjects},
+	{subject: dhcpv6Subject, objects: dhcpv6Objects},
+	{subject: delegatedPrefixSubject, objects: delegatedPrefixObjects},
+	{subject: raSubject, objects: raObjects},
+	{subject: pppoeClientSubject, objects: pppoeClientObjects},
+	{subject: pppoeIPv6CPSubject, objects: pppoeIPv6CPObjects},
 }
 
 // extendMetricObjects adds the objects that cfg has and that are not there. runEngine calls
@@ -108,6 +125,7 @@ func extendMetricObjects(cfg *ifaceConfig) {
 	for i := range interfaceSubjects {
 		interfaceSubjects[i].subject.Extend(interfaceSubjects[i].objects(interfaces))
 	}
+	dhcpAutoSubject.Extend(dhcpAutoObjects(cfg))
 	instanceSubject.Extend(listedInterfaces.followInstances(cfg))
 	writeConfiguredMembers(interfaces)
 }
@@ -117,6 +135,9 @@ func extendMetricObjects(cfg *ifaceConfig) {
 // the configuration has no interface, and when the last open reload has ended, accepted or
 // refused. A nil cfg is a Ze that applied no configuration, and has no interface.
 func settleMetricObjects(cfg *ifaceConfig) {
+	if cfg == nil || !cfg.DHCPAuto || dhcpDeclared(cfg) {
+		setDHCPAutoTarget("")
+	}
 	interfaces := cfg.configuredInterfaces()
 	listedInterfaces.mu.Lock()
 	defer listedInterfaces.mu.Unlock()
@@ -125,6 +146,7 @@ func settleMetricObjects(cfg *ifaceConfig) {
 	for i := range interfaceSubjects {
 		interfaceSubjects[i].subject.Reconcile(interfaceSubjects[i].objects(interfaces))
 	}
+	dhcpAutoSubject.Reconcile(dhcpAutoObjects(cfg))
 	instanceSubject.Reconcile(listedInterfaces.followInstances(cfg))
 	writeConfiguredMembers(interfaces)
 }

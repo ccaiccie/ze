@@ -1,5 +1,5 @@
 # Test: an interface that asks for an address by DHCP shows it in Prometheus.
-# VALIDATES: a scrape shows ze_iface_dhcp_address_held 0 for a unit that no DHCP
+# VALIDATES: a scrape shows ze_interface_state{about="dhcp",...,state="waiting"} 1 for a unit that no DHCP
 #            server answers, in a configuration that names no iface-dhcp endpoint.
 # PREVENTS: a metric that only appears when the operator starts the iface-dhcp
 #           plugin by name, which nobody does: the client runs in the interface
@@ -40,4 +40,4 @@ interface {
 EOF_CONF
 
 cmd=background:seq=1:exec=ze -:stdin=ze-conf
-http=wait:seq=1:url=http://127.0.0.1:$PORT2/metrics:status=200:contains=ze_iface_dhcp_address_held{family="ipv4",interface="zedna0",unit="0"} 0:timeout=30s
+http=wait:seq=1:url=http://127.0.0.1:$PORT2/metrics:status=200:contains=ze_interface_state{about="dhcp",interface="zedna0",state="waiting",unit="0"} 1:timeout=30s

@@ -5,6 +5,7 @@
 package iface
 
 import (
+	"github.com/ze-software/ze/internal/core/metrics"
 	"github.com/ze-software/ze/internal/core/networkinstance"
 	"github.com/ze-software/ze/pkg/ze"
 )
@@ -78,6 +79,52 @@ func SetPPPoEClientsForConsumerTest(names ...string) func() {
 	}
 	before := runningConfig.Swap(cfg)
 	return func() { runningConfig.Store(before) }
+}
+
+// EnableDHCPMetricObjectForConsumerTest gives dhcp, dhcpv6, and delegated-prefix an active
+// object for a consumer package's unit test and removes interface subject objects on cleanup.
+// No production code calls it.
+func EnableDHCPMetricObjectForConsumerTest(ifaceName, unit string, v4, v6, pd bool) func() {
+	name := metrics.ObjectName{ifaceName, unit}
+	if v4 {
+		dhcpSubject.Reconcile([]metrics.ObjectUse{{Name: name, Use: metrics.UseOn}})
+	}
+	if v6 {
+		dhcpv6Subject.Reconcile([]metrics.ObjectUse{{Name: name, Use: metrics.UseOn}})
+	}
+	if pd {
+		delegatedPrefixSubject.Reconcile([]metrics.ObjectUse{{Name: name, Use: metrics.UseOn}})
+	}
+	return func() { metrics.RemoveSubjectObjects(componentNameInterface) }
+}
+
+// EnableRAMetricObjectForConsumerTest gives router-advertisement active objects for a
+// consumer package's unit test and removes interface subject objects on cleanup. No
+// production code calls it.
+func EnableRAMetricObjectForConsumerTest(units ...[2]string) func() {
+	objects := make([]metrics.ObjectUse, 0, len(units))
+	for _, u := range units {
+		objects = append(objects, metrics.ObjectUse{
+			Name: metrics.ObjectName{u[0], u[1]}, Use: metrics.UseOn,
+		})
+	}
+	raSubject.Reconcile(objects)
+	return func() { metrics.RemoveSubjectObjects(componentNameInterface) }
+}
+
+// EnablePPPoEMetricObjectsForConsumerTest gives pppoe-client and pppoe-ipv6cp active
+// objects for a consumer package's unit test and removes interface subject objects on cleanup.
+// No production code calls it.
+func EnablePPPoEMetricObjectsForConsumerTest(names ...string) func() {
+	objects := make([]metrics.ObjectUse, 0, len(names))
+	for _, name := range names {
+		objects = append(objects, metrics.ObjectUse{
+			Name: metrics.ObjectName{name}, Use: metrics.UseOn,
+		})
+	}
+	pppoeClientSubject.Reconcile(objects)
+	pppoeIPv6CPSubject.Reconcile(objects)
+	return func() { metrics.RemoveSubjectObjects(componentNameInterface) }
 }
 
 // bindEventsUndoable is bindEvents plus the function that undoes it, which a

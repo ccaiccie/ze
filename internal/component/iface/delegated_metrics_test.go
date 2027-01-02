@@ -1,5 +1,5 @@
 // Design: docs/guide/pppoe.md -- numbering a LAN unit from a delegated prefix
-// Related: delegated_lease.go -- delegations.record and publishHeld under test
+// Related: metric_dhcp.go -- delegatedPrefixSubject and ReportDelegatedPrefixState
 
 package iface
 
@@ -7,55 +7,66 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ze-software/ze/internal/core/metrics"
 )
 
-// TestDelegatedPrefixesHeldMetric checks that ze_iface_delegated_prefixes_held
-// follows the delegations a pppoe-client's lease holds: 1 once a prefix is
-// bound, 2 with a second, back to 1 and then 0 as the client publishes each
-// expiry (a lease time of zero). Method: feed the delegation table the
-// records the delegation worker writes and scrape the exporter after each.
-// Break: delete the deferred publishHeld in delegations.record; the gauge
-// series never appears and the first scrape goes red. Moving the defer below
-// the expiry branch leaves the gauge at 2 after the first expiry.
+// TestDelegatedPrefixesHeldMetric checks that ze_interface_prefixes and the
+// delegated-prefix state follow the delegations a pppoe-client's lease holds:
+// starting at 0, then 1, 2, 1, and back to 0 (missing) after expiry.
 func TestDelegatedPrefixesHeldMetric(t *testing.T) {
-	previous := ifaceMetricsPtr.Load()
-	t.Cleanup(func() { ifaceMetricsPtr.Store(previous) })
+	isolateMetricObjects(t)
 	reg := metrics.NewPrometheusRegistry()
-	bindMetricsRegistry(reg)
+	reg.RegisterSubjects()
 
-	table := &delegations{
-		held:  make(map[string]map[netip.Prefix]heldDelegation),
-		inUse: make(map[string]map[netip.Prefix]LifetimeDeadline),
-	}
-	first := netip.MustParsePrefix("2001:db8:100::/56")
-	second := netip.MustParsePrefix("2001:db8:200::/56")
-	received := time.Now()
+	settleMetricObjects(&ifaceConfig{
+		PPPoEClient: []pppoeClientEntry{{
+			Name: "pppoe0",
+			IPv6: PPPoEClientIPv6{
+				Enabled: true,
+				DHCPv6:  dhcpv6UnitConfig{Enabled: true, PDRequested: true},
+			},
+		}},
+	})
 
-	steps := []struct {
-		prefix netip.Prefix
-		valid  int
-		want   string
-	}{
-		{first, 7200, "1"},
-		{second, 7200, "2"},
-		{first, 0, "1"},
-		{second, 0, "0"},
-	}
-	for _, step := range steps {
-		table.record("pppoe0", step.prefix, received, step.valid, step.valid/2)
+	scrape := func() string {
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/metrics", http.NoBody)
 		reg.Handler().ServeHTTP(recorder, request)
-		line := `ze_iface_delegated_prefixes_held{name="pppoe0"} ` + step.want + "\n"
-		if !strings.Contains(recorder.Body.String(), line) {
-			t.Fatalf("after recording %s valid %d: exporter missing %q: %s",
-				step.prefix, step.valid, line, recorder.Body.String())
+		return recorder.Body.String()
+	}
+
+	initial := scrape()
+	if !strings.Contains(initial, `ze_interface_prefixes{about="delegated-prefix",interface="pppoe0"} 0`+"\n") {
+		t.Fatalf("initial scrape missing zero prefixes gauge: %s", initial)
+	}
+	if !strings.Contains(initial, `ze_interface_state{about="delegated-prefix",interface="pppoe0",state="unreadable"} 1`+"\n") {
+		t.Fatalf("initial scrape missing unreadable state: %s", initial)
+	}
+
+	steps := []struct {
+		state DHCPMetricState
+		held  int
+		wantS string
+		wantN string
+	}{
+		{DHCPMetricPresent, 1, "present", "1"},
+		{DHCPMetricPresent, 2, "present", "2"},
+		{DHCPMetricPresent, 1, "present", "1"},
+		{DHCPMetricMissing, 0, "missing", "0"},
+	}
+	for _, step := range steps {
+		ReportDelegatedPrefixState("pppoe0", "", step.state, step.held)
+		body := scrape()
+		numLine := `ze_interface_prefixes{about="delegated-prefix",interface="pppoe0"} ` + step.wantN + "\n"
+		if !strings.Contains(body, numLine) {
+			t.Fatalf("after reporting %d prefixes: exporter missing %q: %s", step.held, numLine, body)
+		}
+		stateLine := `ze_interface_state{about="delegated-prefix",interface="pppoe0",state="` + step.wantS + `"} 1` + "\n"
+		if !strings.Contains(body, stateLine) {
+			t.Fatalf("after reporting state %s: exporter missing %q: %s", step.wantS, stateLine, body)
 		}
 	}
 }

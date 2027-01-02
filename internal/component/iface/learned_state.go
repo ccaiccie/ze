@@ -47,7 +47,10 @@ func configuredDHCP(cfg *ifaceConfig) map[dhcpUnitKey]dhcpParams {
 		// kernel name: the client resolves it, through the parent's selector
 		// when the entry has one (selectedUnitMap, resolve.go).
 		key := dhcpUnitKey{ifaceName: unitOSName(name, u), unit: u.Label}
-		p := dhcpParams{v4: v4, v6: v6, routePriority: u.RoutePriority, routePrioritySet: u.RoutePrioritySet}
+		p := dhcpParams{
+			v4: v4, v6: v6, routePriority: u.RoutePriority, routePrioritySet: u.RoutePrioritySet,
+			metricIface: name, metricUnit: u.Label,
+		}
 		if dhcp != nil {
 			p.hostname = dhcp.Hostname
 			p.clientID = dhcp.ClientID
@@ -80,7 +83,8 @@ func configuredDHCP(cfg *ifaceConfig) map[dhcpUnitKey]dhcpParams {
 			v6: true, routePriority: e.RoutePriority,
 			pdRequested: e.IPv6.DHCPv6.PDRequested, pdLength: e.IPv6.DHCPv6.PDLength,
 			duid: e.IPv6.DHCPv6.DUID, duidDevice: e.SourceInterface,
-			instance: cfg.instanceOf(e.Name).Instance,
+			instance:    cfg.instanceOf(e.Name).Instance,
+			metricIface: e.Name,
 		}
 	}
 	return desired
