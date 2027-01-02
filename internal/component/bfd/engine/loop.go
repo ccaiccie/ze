@@ -347,6 +347,7 @@ func (l *Loop) sendLocked(entry *sessionEntry, c packet.Control) {
 		VRF:       key.VRF,
 		Interface: key.Interface,
 		Mode:      key.Mode,
+		SessionID: entry.machine.LocalDiscriminator(),
 		Bytes:     buf[:n],
 	}
 	l.captureTx(out.Bytes)

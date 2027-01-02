@@ -3,12 +3,12 @@
     "rid": "RFC5880-6.8.1-3",
     "polarity": "positive",
     "unit": "internal/component/bfd/engine/rfc5880_sockets_test.go::TestDiscriminatorsAreUniqueOverLoops",
-    "unit-sha": "1fe0c42c6630a28d",
+    "unit-sha": "40a2538e4a30ceee",
     "claim-sha": "bd6f13a86cc14751",
     "route": "mutant",
     "producer": "internal/component/bfd/engine/discriminators.go::take",
-    "producer-sha": "a8ec686d095e28b9",
-    "break": "line 50: \"if _, taken := d.owners[number]; taken {\" -\u003e \"if _, taken := d.owners[number]; taken \u0026\u0026 false {\""
+    "producer-sha": "b46c0d4ec4ef946c",
+    "break": "line 68: \"if _, taken := d.owners[number]; taken {\" -\u003e \"if _, taken := d.owners[number]; taken \u0026\u0026 false {\""
   },
   {
     "rid": "RFC5880-6.8.1-3",
@@ -18,8 +18,8 @@
     "claim-sha": "5f77ead90a6c6a36",
     "route": "mutant",
     "producer": "internal/component/bfd/engine/discriminators.go::take",
-    "producer-sha": "a8ec686d095e28b9",
-    "break": "line 50: \"if _, taken := d.owners[number]; taken {\" -\u003e \"if _, taken := d.owners[number]; taken \u0026\u0026 number == 0 {\""
+    "producer-sha": "b46c0d4ec4ef946c",
+    "break": "line 68: \"if _, taken := d.owners[number]; taken {\" -\u003e \"if _, taken := d.owners[number]; taken \u0026\u0026 number == 0 {\""
   },
   {
     "rid": "RFC5880-6.8.1-3",
@@ -29,7 +29,7 @@
     "claim-sha": "1f2f809fd86c2ef6",
     "route": "mutant",
     "producer": "internal/component/bfd/engine/discriminators.go::take",
-    "producer-sha": "a8ec686d095e28b9",
-    "break": "line 54: \"return number, nil\" -\u003e \"mine := uint32(0); for _, o := range d.owners { if o == owner { mine++ } }; return mine, nil\""
+    "producer-sha": "b46c0d4ec4ef946c",
+    "break": "line 73: \"return number, nil\" -\u003e \"mine := uint32(0); for _, o := range d.owners { if o == owner { mine++ } }; return mine, nil\""
   }
 ]

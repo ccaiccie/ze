@@ -1079,8 +1079,12 @@ func (l *Loop) removeEntryLocked(key api.Key, entry *sessionEntry) {
 		delete(l.sessions, key)
 	}
 	l.entries = slices.DeleteFunc(l.entries, func(held *sessionEntry) bool { return held == entry })
-	delete(l.byDiscr, entry.machine.LocalDiscriminator())
-	l.discriminators.giveBack(l, entry.machine.LocalDiscriminator())
+	discr := entry.machine.LocalDiscriminator()
+	delete(l.byDiscr, discr)
+	l.discriminators.giveBack(l, discr)
+	if closer, ok := l.transport.(interface{ CloseSession(uint32) }); ok {
+		closer.CloseSession(discr)
+	}
 	l.sessionRemovedLocked(entry)
 	l.closeSubscribersLocked(entry)
 	if len(l.entries) > 0 {

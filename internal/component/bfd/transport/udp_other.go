@@ -109,6 +109,42 @@ func applySocketOptionsV6(c syscall.RawConn, device string) error {
 	return innerErr
 }
 
+// applyTxSocketOptions configures a per-session outbound-only IPv4 UDP Control
+// socket with IP_TTL=255 on non-Linux developer builds.
+func applyTxSocketOptions(c syscall.RawConn, device string) error {
+	if device != "" {
+		return errBindToDeviceUnsupported
+	}
+	var innerErr error
+	controlErr := c.Control(func(fd uintptr) {
+		if err := syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL, 255); err != nil {
+			innerErr = fmt.Errorf("setsockopt IP_TTL=255: %w", err)
+		}
+	})
+	if controlErr != nil {
+		return fmt.Errorf("rawconn Control: %w", controlErr)
+	}
+	return innerErr
+}
+
+// applyTxSocketOptionsV6 configures a per-session outbound-only IPv6 UDP Control
+// socket with IPV6_UNICAST_HOPS=255 on non-Linux developer builds.
+func applyTxSocketOptionsV6(c syscall.RawConn, device string) error {
+	if device != "" {
+		return errBindToDeviceUnsupported
+	}
+	var innerErr error
+	controlErr := c.Control(func(fd uintptr) {
+		if err := syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_UNICAST_HOPS, 255); err != nil {
+			innerErr = fmt.Errorf("setsockopt IPV6_UNICAST_HOPS=255: %w", err)
+		}
+	})
+	if controlErr != nil {
+		return fmt.Errorf("rawconn Control: %w", controlErr)
+	}
+	return innerErr
+}
+
 // parseReceivedTTL returns zero on non-Linux builds: the engine then
 // fails closed on single-hop sessions (TTL=0 != 255) and multi-hop
 // sessions drop packets whose MinTTL is not 0 (never, since the default

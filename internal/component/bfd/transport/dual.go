@@ -130,6 +130,16 @@ func (d *Dual) Stop() error {
 	return firstErr
 }
 
+// CloseSession releases the per-session TX socket on both inner transports.
+func (d *Dual) CloseSession(sessionID uint32) {
+	if d.V4 != nil {
+		d.V4.CloseSession(sessionID)
+	}
+	if d.V6 != nil {
+		d.V6.CloseSession(sessionID)
+	}
+}
+
 // RX returns the merged inbound channel.
 func (d *Dual) RX() <-chan Inbound { return d.merged }
 

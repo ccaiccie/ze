@@ -303,13 +303,18 @@ func (m *Machine) CheckDetection(now time.Time) bool {
 	if m.vars.SessionState != packet.StateInit && m.vars.SessionState != packet.StateUp {
 		// RFC 5880 Section 6.8.1: "If a period of a Detection Time passes
 		// without the receipt of a valid, authenticated BFD packet from the
-		// remote system, this variable MUST be set to zero." The rule holds
-		// in every state: a peer that signaled Down and then fell silent
-		// loses its discriminator here, with no state change to report.
+		// remote system, this variable MUST be set to zero."
+		// RFC 5880 Section 6.8.18: "bfd.RemoteMinRxInterval MUST be set to
+		// 1" (actually SHOULD/Section 6.8.18: reset to 1 when Detection Time
+		// expires so Control packets do not remain throttled or suppressed at
+		// a stale peer interval).
 		m.vars.RemoteDiscr = 0
+		m.vars.RemoteMinRxInterval = 1
 		m.nextDetectAt = time.Time{}
 		// RFC 5880 Section 6.8.7.
-		if !m.transmitPermitted() {
+		if m.transmitPermitted() {
+			m.rescheduleTxLocked()
+		} else {
 			m.nextTxAt = time.Time{}
 		}
 		return false
@@ -361,6 +366,11 @@ func (m *Machine) NextTxDeadline() time.Time { return m.nextTxAt }
 // else advanced the clock. The only live caller is jitter-bounded to
 // 25% of base and is safe, but the clamp makes the contract mechanical.
 func (m *Machine) AdvanceTxWithJitter(now time.Time, reduction time.Duration) {
+	if !m.transmitPermitted() {
+		m.lastTxAt = now
+		m.nextTxAt = time.Time{}
+		return
+	}
 	interval := m.TransmitInterval()
 	if reduction < 0 || reduction >= interval {
 		reduction = 0
@@ -395,12 +405,17 @@ func (m *Machine) AdvanceTxWithJitter(now time.Time, reduction time.Duration) {
 // the past fires on the next tick. A deadline earlier than the periodic one
 // is an immediate send a state change asked for, and is left alone.
 func (m *Machine) rescheduleTxLocked() {
-	txInterval := m.TransmitInterval()
-	txIntervalPrev := m.txInterval
-	if txInterval == txIntervalPrev {
+	if !m.transmitPermitted() {
+		m.nextTxAt = time.Time{}
 		return
 	}
 	if m.nextTxAt.IsZero() {
+		m.nextTxAt = m.clk.Now()
+		return
+	}
+	txInterval := m.TransmitInterval()
+	txIntervalPrev := m.txInterval
+	if txInterval == txIntervalPrev {
 		return
 	}
 	if m.lastTxAt.IsZero() {
@@ -409,23 +424,32 @@ func (m *Machine) rescheduleTxLocked() {
 	if m.nextTxAt.Before(m.lastTxAt.Add(m.txWait)) {
 		return
 	}
+	prevUs := uint64(txIntervalPrev / time.Microsecond)
+	if prevUs == 0 {
+		m.txInterval = txInterval
+		m.nextTxAt = m.clk.Now()
+		return
+	}
 	// Both intervals are at most 2^32-1 microseconds, and the wait is at
 	// most the previous interval, so the product fits in a uint64. The
 	// division rounds down.
 	waitUs := uint64(m.txWait / time.Microsecond)
-	prevUs := uint64(txIntervalPrev / time.Microsecond)
 	nextUs := uint64(txInterval / time.Microsecond)
 	m.txWait = time.Duration(waitUs*nextUs/prevUs) * time.Microsecond
 	m.txInterval = txInterval
 	m.nextTxAt = m.lastTxAt.Add(m.txWait)
 }
 
-// transmitPermitted reports whether the session may send a Control packet.
+// transmitPermitted reports whether the session may send periodic Control packets.
 //
-// RFC 5880 Section 6.8.7: "A system MUST NOT transmit BFD Control packets if
-// bfd.RemoteDiscr is zero and the system is taking the Passive role." An
-// Active session may always transmit.
+// RFC 5880 Section 6.8.7: "If bfd.RemoteMinRxInterval is zero, the system MUST
+// NOT transmit periodic BFD Control packets." and "A system MUST NOT transmit
+// BFD Control packets if bfd.RemoteDiscr is zero and the system is taking the
+// Passive role."
 func (m *Machine) transmitPermitted() bool {
+	if m.vars.RemoteMinRxInterval == 0 {
+		return false
+	}
 	if m.role == RoleActive {
 		return true
 	}

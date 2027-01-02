@@ -4,7 +4,10 @@
 
 package engine
 
-import "sync"
+import (
+	"math/rand/v2"
+	"sync"
+)
 
 // Discriminators gives each session of this router its local discriminator. All loops of a
 // router MUST share one (Loop.SetDiscriminators): a number is then in use once, whatever
@@ -15,6 +18,10 @@ import "sync"
 type Discriminators struct {
 	mu   sync.Mutex
 	next uint32
+	// lastNext and sequential distinguish test-injected next values from the
+	// randomized production stream.
+	lastNext   uint32
+	sequential bool
 	// owners holds the loop of each number in use. A client can release its session after
 	// its loop was stopped, when the number can belong to a session of another loop.
 	owners map[uint32]*Loop
@@ -22,18 +29,29 @@ type Discriminators struct {
 
 // NewDiscriminators answers an allocator with every number free.
 func NewDiscriminators() *Discriminators {
-	return &Discriminators{next: 1, owners: make(map[uint32]*Loop)}
+	start := rand.Uint32() //nolint:gosec // RFC 5880 §6.8.1 random initial discriminator
+	if start == 0 {
+		start = 1
+	}
+	return &Discriminators{next: start, lastNext: start, owners: make(map[uint32]*Loop)}
 }
 
 // take gives owner the next free number, or answers ErrDiscriminatorSpaceExhausted when all
 // 2^32-1 of them are in use.
 //
-// The counter starts again at 1 after the largest number, and the walk goes on until it finds
-// a free one. The worst case is the number of live sessions, which the config bounds, and
-// only the creation of a session pays it.
+// In normal operation, each allocation picks a random nonzero starting point (RFC 5880
+// Section 6.8.1) and probes linearly on collision. When a caller explicitly overrides next,
+// sequential probing resumes from that starting point.
 func (d *Discriminators) take(owner *Loop) (uint32, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if !d.sequential {
+		if d.next == d.lastNext {
+			d.next = rand.Uint32() //nolint:gosec // RFC 5880 §6.8.1 discriminator randomization
+		} else {
+			d.sequential = true
+		}
+	}
 	// The bound is the size of the space: the walk ends when every number is in use.
 	const maxAttempts = 1 << 32
 	for range maxAttempts {
@@ -51,6 +69,7 @@ func (d *Discriminators) take(owner *Loop) (uint32, error) {
 			continue
 		}
 		d.owners[number] = owner
+		d.lastNext = d.next
 		return number, nil
 	}
 	return 0, ErrDiscriminatorSpaceExhausted

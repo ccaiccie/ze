@@ -55,6 +55,7 @@ func TestRFC5880TickSpacesControlPacketsByLargerInterval(t *testing.T) {
 	m := machineFor(t, l, key)
 	l.handleInbound(rfc5880Inbound(key.Peer, key.Local, key.Interface, m.LocalDiscriminator(), func(c *packet.Control) {
 		c.State = packet.StateAdminDown
+		c.DesiredMinTxInterval = 10_000_000 // Detection Time = 30s > 20s window (RFC 5880 §6.8.18)
 		c.RequiredMinRxInterval = 2_000_000
 	}))
 	if got := m.State(); got != packet.StateDown {

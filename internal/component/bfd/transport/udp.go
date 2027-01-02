@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"sync"
@@ -50,7 +51,39 @@ const (
 	UDPPortSingleHopControl uint16 = 3784
 	UDPPortEcho             uint16 = 3785
 	UDPPortMultiHopControl  uint16 = 4784
+
+	udpSrcPortMin   uint16 = 49152
+	udpSrcPortMax   uint16 = 65535
+	udpSrcPortCount int    = int(udpSrcPortMax) - int(udpSrcPortMin) + 1
 )
+
+type txSocket struct {
+	conn *net.UDPConn
+	port uint16
+}
+
+type txPortTable struct {
+	mu   sync.Mutex
+	used map[uint16]struct{}
+}
+
+var globalTxPorts = txPortTable{used: make(map[uint16]struct{})}
+
+func (t *txPortTable) claim(port uint16) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.used[port]; ok {
+		return false
+	}
+	t.used[port] = struct{}{}
+	return true
+}
+
+func (t *txPortTable) release(port uint16) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.used, port)
+}
 
 // UDP is a production Transport bound to a single UDP port. One instance
 // serves either the single-hop port or the multi-hop port; create two
@@ -137,6 +170,13 @@ type UDP struct {
 	closed bool
 	issues IssueReporter // SetIssueReporter
 	wg     sync.WaitGroup
+
+	// txConns holds one dedicated TX socket per session (keyed by Outbound.SessionID)
+	// for Control transports so every session transmits from a unique source port in
+	// [49152, 65535] (RFC 5881 Section 4, RFC 5883 Section 5).
+	txMu     sync.RWMutex
+	txConns  map[uint32]txSocket
+	txClosed bool
 }
 
 // SetIssueReporter installs the reporter u raises through while it starts. Nil removes it.
@@ -260,6 +300,17 @@ func (u *UDP) Stop() error {
 	stop := u.stop
 	u.mu.Unlock()
 
+	u.txMu.Lock()
+	u.txClosed = true
+	txConns := u.txConns
+	u.txConns = nil
+	u.txMu.Unlock()
+
+	for _, s := range txConns {
+		_ = s.conn.Close()
+		globalTxPorts.release(s.port)
+	}
+
 	if stop != nil {
 		close(stop)
 	}
@@ -271,6 +322,107 @@ func (u *UDP) Stop() error {
 	}
 	u.wg.Wait()
 	return u.CloseErr
+}
+
+// CloseSession closes and releases the dedicated Control TX socket for sessionID,
+// freeing its ephemeral UDP source port for reuse after session teardown.
+func (u *UDP) CloseSession(sessionID uint32) {
+	u.txMu.Lock()
+	s, ok := u.txConns[sessionID]
+	if ok {
+		delete(u.txConns, sessionID)
+	}
+	u.txMu.Unlock()
+	if !ok {
+		return
+	}
+	_ = s.conn.Close()
+	globalTxPorts.release(s.port)
+}
+
+func (u *UDP) txConnFor(sessionID uint32) (*net.UDPConn, error) {
+	u.txMu.RLock()
+	if u.txClosed {
+		u.txMu.RUnlock()
+		return nil, errUDPNotStarted
+	}
+	if s, ok := u.txConns[sessionID]; ok {
+		u.txMu.RUnlock()
+		return s.conn, nil
+	}
+	u.txMu.RUnlock()
+
+	u.txMu.Lock()
+	defer u.txMu.Unlock()
+	if u.txClosed {
+		return nil, errUDPNotStarted
+	}
+	if s, ok := u.txConns[sessionID]; ok {
+		return s.conn, nil
+	}
+
+	device := u.Device
+	isV6 := u.Bind.Addr().Is6() && !u.Bind.Addr().Is4In6()
+	network := "udp4"
+	if isV6 {
+		network = "udp6"
+	}
+	var ctrlErr error
+	lc := net.ListenConfig{
+		Control: func(_, _ string, c syscall.RawConn) error {
+			if isV6 {
+				if err := applyTxSocketOptionsV6(c, device); err != nil {
+					ctrlErr = err
+					return err
+				}
+				return nil
+			}
+			if err := applyTxSocketOptions(c, device); err != nil {
+				ctrlErr = err
+				return err
+			}
+			return nil
+		},
+	}
+
+	start := rand.IntN(udpSrcPortCount) //nolint:gosec // RFC 5881 §4 ephemeral source port selection
+	for i := range udpSrcPortCount {
+		port := uint16(int(udpSrcPortMin) + (start+i)%udpSrcPortCount) //nolint:gosec // bounded in [49152, 65535]
+		if !globalTxPorts.claim(port) {
+			continue
+		}
+		var bAddr textbuf.Buffer
+		if isV6 {
+			bAddr.Reset().Byte('[').Addr(u.Bind.Addr()).Str("]:").Int(int64(port))
+		} else {
+			bAddr.Reset().Addr(u.Bind.Addr()).Byte(':').Int(int64(port))
+		}
+		addr := bAddr.String()
+		ctrlErr = nil
+		pc, err := lc.ListenPacket(context.Background(), network, addr)
+		if err != nil {
+			globalTxPorts.release(port)
+			if errors.Is(err, syscall.EADDRINUSE) {
+				continue
+			}
+			if ctrlErr != nil {
+				return nil, fmt.Errorf("bfd: bind tx %s (%s): %w", addr, device, ctrlErr)
+			}
+			return nil, fmt.Errorf("bfd: bind tx %s: %w", addr, err)
+		}
+		txConn, ok := pc.(*net.UDPConn)
+		if !ok {
+			globalTxPorts.release(port)
+			_ = pc.Close()
+			return nil, fmt.Errorf("bfd: unexpected PacketConn type %T", pc)
+		}
+		if u.txConns == nil {
+			u.txConns = make(map[uint32]txSocket, 4)
+		}
+		u.txConns[sessionID] = txSocket{conn: txConn, port: port}
+		return txConn, nil
+	}
+	return nil, errors.New("bfd: no free UDP source port in 49152-65535")
 }
 
 // Send writes an Outbound to the peer address via the bound socket. The
@@ -299,9 +451,21 @@ func (u *UDP) Stop() error {
 func (u *UDP) Send(out Outbound) error {
 	u.mu.Lock()
 	conn := u.conn
+	closed := u.closed
 	u.mu.Unlock()
 	if conn == nil {
 		return errUDPNotStarted
+	}
+	if closed {
+		return errUDPNotStarted
+	}
+	txConn := conn
+	if u.Bind.Port() != UDPPortEcho {
+		var err error
+		txConn, err = u.txConnFor(out.SessionID)
+		if err != nil {
+			return err
+		}
 	}
 	to := u.destination(out)
 	pin := sendPin{source: out.Local}
@@ -330,7 +494,7 @@ func (u *UDP) Send(out Outbound) error {
 		}
 	}
 	if pin.isEmpty() {
-		_, err := conn.WriteToUDP(out.Bytes, to)
+		_, err := txConn.WriteToUDP(out.Bytes, to)
 		return err
 	}
 	// RFC 5883 Section 4.1 (multi-hop), and the RFC 5881 Section 6 subnet rule
@@ -343,10 +507,10 @@ func (u *UDP) Send(out Outbound) error {
 		if sourceUnpinned(pin, oob) {
 			u.warnSourceUnpinned(pin.source)
 		}
-		_, err = conn.WriteToUDP(out.Bytes, to)
+		_, err = txConn.WriteToUDP(out.Bytes, to)
 		return err
 	}
-	_, _, err = conn.WriteMsgUDP(out.Bytes, oob, to)
+	_, _, err = txConn.WriteMsgUDP(out.Bytes, oob, to)
 	if err != nil && pin.ifindex != 0 {
 		// The interface can have been made again, and has another index then.
 		u.forgetEgress(out.Interface, link)

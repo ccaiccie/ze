@@ -87,7 +87,13 @@ type Outbound struct {
 	VRF       string
 	Interface string
 	Mode      api.HopMode
-	Bytes     []byte
+
+	// SessionID identifies the sending BFD session (local discriminator) so
+	// Control transports can dedicate a unique source port in [49152, 65535]
+	// to each session (RFC 5881 Section 4, RFC 5883 Section 5).
+	SessionID uint32
+
+	Bytes []byte
 }
 
 // Transport is the wire layer between the engine and the network. It

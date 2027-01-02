@@ -558,8 +558,8 @@ func TestDiscriminatorsAreUniqueOverLoops(t *testing.T) {
 		t.Fatalf("ReleaseSession after the stop: %v", err)
 	}
 	numbers.giveBack(inDefault, freed)
-	for _, number := range []uint32{freed, heldNumber} {
+	for i, number := range []uint32{freed, heldNumber} {
 		numbers.next = number
-		ask(inRed, "red, after a late release in default", netip.AddrFrom4([4]byte{203, 0, 113, byte(20 + number)}).String())
+		ask(inRed, "red, after a late release in default", netip.AddrFrom4([4]byte{203, 0, 113, byte(20 + i)}).String())
 	}
 }

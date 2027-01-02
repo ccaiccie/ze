@@ -3,12 +3,12 @@
     "rid": "RFC5880-6.3-1",
     "polarity": "positive",
     "unit": "internal/component/bfd/engine/rfc5880_sockets_test.go::TestDiscriminatorsAreUniqueOverLoops",
-    "unit-sha": "1fe0c42c6630a28d",
+    "unit-sha": "40a2538e4a30ceee",
     "claim-sha": "caa71d4a9ae22d78",
     "route": "mutant",
     "producer": "internal/component/bfd/engine/discriminators.go::take",
-    "producer-sha": "a8ec686d095e28b9",
-    "break": "line 50: \"if _, taken := d.owners[number]; taken {\" -\u003e \"if _, taken := d.owners[number]; taken \u0026\u0026 false {\""
+    "producer-sha": "b46c0d4ec4ef946c",
+    "break": "line 68: \"if _, taken := d.owners[number]; taken {\" -\u003e \"if _, taken := d.owners[number]; taken \u0026\u0026 false {\""
   },
   {
     "rid": "RFC5880-6.3-1",

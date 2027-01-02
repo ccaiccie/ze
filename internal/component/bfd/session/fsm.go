@@ -224,6 +224,9 @@ func (m *Machine) onStateChange(prev packet.State) {
 		if m.vars.LocalDiag == packet.DiagControlDetectExpired ||
 			m.vars.LocalDiag == packet.DiagEchoFailed {
 			m.vars.RemoteDiscr = 0
+			// RFC 5880 Section 6.8.18: reset bfd.RemoteMinRxInterval to 1 on
+			// Detection Time expiry so Control packets resume at normal cadence.
+			m.vars.RemoteMinRxInterval = 1
 		}
 	}
 

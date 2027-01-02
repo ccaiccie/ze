@@ -86,6 +86,17 @@ func (r *Replaceable) Send(out Outbound) error {
 	return attached.inner.Send(out)
 }
 
+// CloseSession forwards per-session TX socket cleanup to the attached inner transport.
+func (r *Replaceable) CloseSession(sessionID uint32) {
+	attached := r.current.Load()
+	if attached == nil {
+		return
+	}
+	if closer, ok := attached.inner.(interface{ CloseSession(uint32) }); ok {
+		closer.CloseSession(sessionID)
+	}
+}
+
 // RX answers the receive channel, which is the same one for each attached transport. Stop
 // closes it.
 func (r *Replaceable) RX() <-chan Inbound { return r.rx }

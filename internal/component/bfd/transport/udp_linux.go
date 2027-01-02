@@ -165,6 +165,52 @@ func applySocketOptionsV6(c syscall.RawConn, device string) error {
 	return innerErr
 }
 
+// applyTxSocketOptions configures a per-session outbound-only IPv4 UDP Control
+// socket with IP_TTL=255 and optional SO_BINDTODEVICE.
+func applyTxSocketOptions(c syscall.RawConn, device string) error {
+	var innerErr error
+	controlErr := c.Control(func(fd uintptr) {
+		ifd := int(fd)
+		if err := unix.SetsockoptInt(ifd, unix.IPPROTO_IP, unix.IP_TTL, 255); err != nil {
+			innerErr = fmt.Errorf("setsockopt IP_TTL=255: %w", err)
+			return
+		}
+		if device != "" {
+			if err := unix.SetsockoptString(ifd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, device); err != nil {
+				innerErr = fmt.Errorf("setsockopt SO_BINDTODEVICE %q: %w", device, err)
+				return
+			}
+		}
+	})
+	if controlErr != nil {
+		return fmt.Errorf("rawconn Control: %w", controlErr)
+	}
+	return innerErr
+}
+
+// applyTxSocketOptionsV6 configures a per-session outbound-only IPv6 UDP Control
+// socket with IPV6_UNICAST_HOPS=255 and optional SO_BINDTODEVICE.
+func applyTxSocketOptionsV6(c syscall.RawConn, device string) error {
+	var innerErr error
+	controlErr := c.Control(func(fd uintptr) {
+		ifd := int(fd)
+		if err := unix.SetsockoptInt(ifd, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, 255); err != nil {
+			innerErr = fmt.Errorf("setsockopt IPV6_UNICAST_HOPS=255: %w", err)
+			return
+		}
+		if device != "" {
+			if err := unix.SetsockoptString(ifd, unix.SOL_SOCKET, unix.SO_BINDTODEVICE, device); err != nil {
+				innerErr = fmt.Errorf("setsockopt SO_BINDTODEVICE %q: %w", device, err)
+				return
+			}
+		}
+	})
+	if controlErr != nil {
+		return fmt.Errorf("rawconn Control: %w", controlErr)
+	}
+	return innerErr
+}
+
 // parseReceivedTTL parses a recvmsg control-message blob and returns
 // the hop count extracted from an IP_TTL or IPV6_HOPLIMIT cmsg, or
 // zero when no TTL cmsg is present. Linux delivers the value as a
