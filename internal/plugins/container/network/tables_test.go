@@ -80,6 +80,64 @@ func TestTablesForOutboundTranslation(t *testing.T) {
 		if _, masquerades := object(t, outbound.Term[1]["then"])["masquerade"]; !masquerades {
 			t.Fatalf("the second outbound term does not masquerade: %v", outbound.Term[1])
 		}
+		fwd, hasFwd := got.Chain[chainForward]
+		if !hasFwd {
+			t.Fatalf("table %s has no forward chain for invalid-state drop", table)
+		}
+		if fwd.Type != chainTypeFilter || fwd.Hook != chainForward || fwd.Policy != chainPolicyAccept || fwd.Priority != priorityFilter {
+			t.Fatalf("table %s forward chain %+v", table, fwd)
+		}
+		if len(fwd.Term) != 1 {
+			t.Fatalf("table %s has %d forward terms, want 1 (routed has masquerade false): %v", table, len(fwd.Term), fwd.Term)
+		}
+		if fwd.Term[0]["name"] != "invalid-lan" {
+			t.Fatalf("table %s forward term name = %v, want invalid-lan", table, fwd.Term[0]["name"])
+		}
+		fwdWhen := object(t, fwd.Term[0]["when"])
+		if fwdWhen[leafInputInterface] != "zcn-lan" || fwdWhen[leafConnectionState] != connStateInvalid {
+			t.Fatalf("table %s forward term when = %v", table, fwdWhen)
+		}
+		if _, drops := object(t, fwd.Term[0]["then"])["drop"]; !drops {
+			t.Fatalf("table %s forward term does not drop: %v", table, fwd.Term[0])
+		}
+	}
+}
+
+// TestTablesForMultipleMasqueradedNetworks: every masqueraded network gets its
+// own invalid-state drop term scoped to its bridge in the forward filter chain,
+// alongside its own outbound masquerade chain.
+func TestTablesForMultipleMasqueradedNetworks(t *testing.T) {
+	cfg := mustParse(t, `{"network":{"lan":{"prefix":["10.88.0.0/24"]},"dmz":{"prefix":["10.89.0.0/24"]},"routed":{"prefix":["10.90.0.0/24"],"masquerade":"false"}}}`)
+	raw, err := buildTables(cfg, nil)
+	if err != nil {
+		t.Fatalf("buildTables: %v", err)
+	}
+	var section tableSection
+	if err := json.Unmarshal(raw, &section); err != nil {
+		t.Fatalf("unmarshal: %v (%s)", err, raw)
+	}
+	got, found := section.Firewall.Table[tableIPv4]
+	if !found {
+		t.Fatalf("table %s missing", tableIPv4)
+	}
+	fwd := got.Chain[chainForward]
+	if len(fwd.Term) != 2 {
+		t.Fatalf("forward terms = %d, want 2: %v", len(fwd.Term), fwd.Term)
+	}
+	seenBridges := map[string]bool{}
+	for _, term := range fwd.Term {
+		when := object(t, term["when"])
+		bridge, _ := when[leafInputInterface].(string)
+		seenBridges[bridge] = true
+		if when[leafConnectionState] != connStateInvalid {
+			t.Fatalf("term %v connection-state = %v, want invalid", term["name"], when[leafConnectionState])
+		}
+		if _, drops := object(t, term["then"])["drop"]; !drops {
+			t.Fatalf("term %v does not drop: %v", term["name"], term["then"])
+		}
+	}
+	if !seenBridges["zcn-lan"] || !seenBridges["zcn-dmz"] || seenBridges["zcn-routed"] {
+		t.Fatalf("seen forward bridges = %v, want zcn-lan and zcn-dmz only", seenBridges)
 	}
 }
 

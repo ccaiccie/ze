@@ -105,7 +105,10 @@ The tables, one of family ip and one of family ip6, follow the config: per
 translating network, a postrouting term sends traffic from its prefix to the
 network's own chain, which returns when the output interface is the bridge, so
 traffic between two containers of the network keeps its source, and
-masquerades otherwise. Per published port, in each family it is published
+masquerades otherwise, and a forward filter chain (priority 0, policy accept)
+drops packets in `connection-state invalid` arriving from each translating
+network's bridge so out-of-state packets cannot bypass `nat` chains (which only
+see `ct state new`) and leak private container addresses onto the uplink. Per published port, in each family it is published
 in, one destination translation term sits in a nat chain at prerouting, for a
 client beyond the router, and the same term in a nat chain at output, for a
 connection the router itself opens, both at priority -100. A term matches the

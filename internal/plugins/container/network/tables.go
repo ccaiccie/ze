@@ -17,28 +17,35 @@ import (
 // ze_container and ze_container6.
 // enumeration: exempt (these are the words of a firewall config section: a table name and the section root, not plugin names)
 const (
-	tableIPv4          = "container"
-	tableIPv6          = "container6"
-	kernelTablePrefix  = "ze_"
-	familyIPv4         = "ip"
-	familyIPv6         = "ip6"
-	chainPostrouting   = "postrouting"
-	chainPrerouting    = "prerouting"
-	chainOutput        = "output"
-	chainOutbound      = "outbound-"
-	leafWhen           = "when"
-	leafThen           = "then"
-	termNetworkPrefix  = "network-"
-	termPortPrefix     = "port_"
-	termSeparator      = "_" // no instance or port name holds it, so two term names never collide
-	termBridge         = "bridge"
-	termMasquerade     = "masquerade"
-	priorityNATSource  = "100"  // the nftables source translation priority
-	priorityNATTarget  = "-100" // the nftables destination translation priority
-	chainTypeNAT       = "nat"
-	chainPolicyAccept  = "accept"
-	sectionFirewallKey = "firewall"
-	sectionTableKey    = "table"
+	tableIPv4           = "container"
+	tableIPv6           = "container6"
+	kernelTablePrefix   = "ze_"
+	familyIPv4          = "ip"
+	familyIPv6          = "ip6"
+	chainPostrouting    = "postrouting"
+	chainPrerouting     = "prerouting"
+	chainOutput         = "output"
+	chainForward        = "forward"
+	chainOutbound       = "outbound-"
+	leafWhen            = "when"
+	leafThen            = "then"
+	termNetworkPrefix   = "network-"
+	termInvalidPrefix   = "invalid-"
+	termPortPrefix      = "port_"
+	termSeparator       = "_" // no instance or port name holds it, so two term names never collide
+	termBridge          = "bridge"
+	termMasquerade      = "masquerade"
+	priorityNATSource   = "100"  // the nftables source translation priority
+	priorityNATTarget   = "-100" // the nftables destination translation priority
+	priorityFilter      = "0"    // the nftables filter priority
+	chainTypeNAT        = "nat"
+	chainTypeFilter     = "filter"
+	chainPolicyAccept   = "accept"
+	leafInputInterface  = "input-interface"
+	leafConnectionState = "connection-state"
+	connStateInvalid    = "invalid"
+	sectionFirewallKey  = "firewall"
+	sectionTableKey     = "table"
 )
 
 // buildTables answers the complete set of tables the config asks for, as a
@@ -51,7 +58,10 @@ const (
 // bridge, so traffic between two containers of the network keeps its source,
 // and masquerades otherwise. Only the first packet of a connection crosses a
 // nat chain, so the replies of a published port's connections are never
-// masqueraded: the kernel reverses their destination translation.
+// masqueraded: the kernel reverses their destination translation. The same
+// table also carries a forward filter chain dropping packets in connection
+// state invalid arriving from each translating network's bridge so
+// out-of-state packets cannot bypass masquerade with a private container IP.
 //
 // A published port gets, in each family it is published in, one destination
 // translation term at prerouting, for a client beyond the router, and the
@@ -91,11 +101,12 @@ func familyTable(cfg Config, records map[string]addressRecord, family string, ip
 		return nil, false, err
 	}
 	if len(postrouting) > 0 {
-		chains[chainPostrouting] = natChain(chainPostrouting, priorityNATSource, postrouting)
+		chains[chainPostrouting] = baseChain(chainTypeNAT, chainPostrouting, priorityNATSource, postrouting)
+		chains[chainForward] = baseChain(chainTypeFilter, chainForward, priorityFilter, invalidDropTerms(cfg, ipv4))
 	}
 	if len(published) > 0 {
-		chains[chainPrerouting] = natChain(chainPrerouting, priorityNATTarget, published)
-		chains[chainOutput] = natChain(chainOutput, priorityNATTarget, published)
+		chains[chainPrerouting] = baseChain(chainTypeNAT, chainPrerouting, priorityNATTarget, published)
+		chains[chainOutput] = baseChain(chainTypeNAT, chainOutput, priorityNATTarget, published)
 	}
 	if len(chains) == 0 {
 		return nil, false, nil
@@ -103,16 +114,42 @@ func familyTable(cfg Config, records map[string]addressRecord, family string, ip
 	return map[string]any{leafFamily: family, listChain: chains}, true, nil
 }
 
-// natChain is a base chain of type nat at hook. The term list is ordered-by
+// baseChain is a base chain of chainType at hook. The term list is ordered-by
 // user, and the slice form carries the order.
-func natChain(hook, priority string, terms []any) map[string]any {
+func baseChain(chainType, hook, priority string, terms []any) map[string]any {
 	return map[string]any{
-		"type":     chainTypeNAT,
+		"type":     chainType,
 		leafHook:   hook,
 		"priority": priority,
 		leafPolicy: chainPolicyAccept,
 		listTerm:   terms,
 	}
+}
+
+// invalidDropTerms answers one forward filter term per translating network of
+// the family to drop invalid-conntrack packets arriving from that bridge.
+// Because nftables nat chains inspect only the first packet of a new
+// connection, out-of-state packets leaving a container would otherwise bypass
+// masquerade and leak a private container address.
+func invalidDropTerms(cfg Config, ipv4 bool) []any {
+	var terms []any
+	for _, network := range cfg.Networks {
+		if !network.Masquerade {
+			continue
+		}
+		if _, found := prefixOfFamily(network.Prefixes, ipv4); !found {
+			continue
+		}
+		terms = append(terms, map[string]any{
+			leafName: termInvalidPrefix + network.Name,
+			leafWhen: map[string]any{
+				leafInputInterface:  network.Bridge,
+				leafConnectionState: connStateInvalid,
+			},
+			leafThen: map[string]any{"drop": map[string]any{}},
+		})
+	}
+	return terms
 }
 
 // outboundTerms answers the postrouting terms of one family, and adds each
