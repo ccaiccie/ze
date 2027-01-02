@@ -13,6 +13,7 @@ def "nu-complete ze commands" [] {
         { value: "doctor ", description: "Check if this box is ready to run Ze" }
         { value: "env ", description: "Environment variable inspection" }
         { value: "interface ", description: "Manage OS network interfaces" }
+        { value: "ipsec ", description: "Take the IPsec rules of Ze out of the Linux kernel when no Ze uses them" }
         { value: "kernel ", description: "Inspect and load required Linux kernel modules" }
         { value: "plugin ", description: "Plugin system" }
         { value: "resolve ", description: "DNS resolver tools" }

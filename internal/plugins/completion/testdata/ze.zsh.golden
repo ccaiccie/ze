@@ -12,6 +12,7 @@ _ze() {
         'doctor:Check if this box is ready to run Ze'
         'env:Environment variable inspection'
         'interface:Manage OS network interfaces'
+        'ipsec:Take the IPsec rules of Ze out of the Linux kernel when no Ze uses them'
         'kernel:Inspect and load required Linux kernel modules'
         'plugin:Plugin system'
         'resolve:DNS resolver tools'
