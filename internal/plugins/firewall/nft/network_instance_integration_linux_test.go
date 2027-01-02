@@ -241,7 +241,7 @@ func startUDPSinkInCurrentNS(t *testing.T, addr string) {
 	})
 }
 
-func sendUDPBoundToDevice(t *testing.T, dev, localIP, remoteIP string, port, count int) {
+func sendUDPBoundToDevice(t *testing.T, dev, localIP, remoteIP string, port int) {
 	t.Helper()
 	d := net.Dialer{
 		LocalAddr: &net.UDPAddr{IP: net.ParseIP(localIP)},
@@ -260,7 +260,7 @@ func sendUDPBoundToDevice(t *testing.T, dev, localIP, remoteIP string, port, cou
 		t.Fatalf("dial UDP dev %s -> %s:%d: %v", dev, remoteIP, port, err)
 	}
 	defer conn.Close() //nolint:errcheck // test cleanup
-	for i := range count {
+	for i := range niTestPacketCount {
 		if _, err := fmt.Fprintf(conn, "out-%d", i); err != nil {
 			t.Fatalf("send UDP dev %s pkt %d: %v", dev, i, err)
 		}
@@ -431,8 +431,8 @@ func TestNetworkInstanceFirewallEndToEndNetNS(t *testing.T) {
 		sendUDPDatagramsFromNS(t, peerRed0, "10.20.0.2", "10.21.0.2", fwdPort)
 
 		// Locally originated output traffic in VRF blue vs default.
-		sendUDPBoundToDevice(t, "blue", "10.30.0.1", "10.30.0.2", outPort, packetCount)
-		sendUDPBoundToDevice(t, "zedef0", "10.10.0.1", "10.10.0.2", outPort, packetCount)
+		sendUDPBoundToDevice(t, "blue", "10.30.0.1", "10.30.0.2", outPort)
+		sendUDPBoundToDevice(t, "zedef0", "10.10.0.1", "10.10.0.2", outPort)
 
 		// Verify input counters.
 		inCtrs := chainTermCounters(t, b, tableName, inChainName)

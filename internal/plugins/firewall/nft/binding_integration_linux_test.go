@@ -161,10 +161,10 @@ func TestBoundNamesReachTheKernelRule(t *testing.T) {
 		sendUDPDatagramsFromNS(t, peerUplink, "10.10.0.2", "10.10.0.1", port)
 		sendUDPDatagramsFromNS(t, peerLan, "10.20.0.2", "10.20.0.1", port)
 		sendUDPDatagramsFromNS(t, peerPrinter, "10.30.0.2", "10.30.0.1", port)
-		sendUDPBoundToDevice(t, "zecard0", "10.10.0.1", "10.10.0.2", port, niTestPacketCount)
-		sendUDPBoundToDevice(t, "printer", "10.30.0.1", "10.30.0.2", port, niTestPacketCount)
+		sendUDPBoundToDevice(t, "zecard0", "10.10.0.1", "10.10.0.2", port)
+		sendUDPBoundToDevice(t, "printer", "10.30.0.1", "10.30.0.2", port)
 		// Nobody is on the VLAN. The output chain reads a packet before Linux looks for its neighbor.
-		sendUDPBoundToDevice(t, "zecard0.100", "10.40.0.1", "10.40.0.2", port, niTestPacketCount)
+		sendUDPBoundToDevice(t, "zecard0.100", "10.40.0.1", "10.40.0.2", port)
 
 		for _, want := range []struct {
 			chain, term string

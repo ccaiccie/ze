@@ -34,7 +34,7 @@ func TestInterfacesAreSettledAfterTheRestore(t *testing.T) {
 		close(applying)
 		<-release
 		return errScripted
-	}, reapplyRetryInterval, newFakeNATClock().newTimer, connection.Load)
+	}, newFakeNATClock().newTimer, connection.Load)
 	t.Cleanup(func() {
 		b.restored.Stop()
 		b.restored.Wait()

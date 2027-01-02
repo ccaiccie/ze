@@ -141,7 +141,6 @@ func followRestoredInterfaces(hold *vppcomp.LinkHold, isConnected func() bool, g
 		func() error {
 			return firewall.ReapplyBackend(backendName)
 		},
-		reapplyRetryInterval,
 		newRealNATTimer,
 		generation,
 	)
@@ -156,15 +155,11 @@ func newRestoredFollower(
 	hold *vppcomp.LinkHold,
 	isConnected func() bool,
 	reapply func() error,
-	retryInterval time.Duration,
 	newTimer func(time.Duration) natTimer,
 	generation func() uint64,
 ) *restoredFollower {
 	if newTimer == nil {
 		newTimer = newRealNATTimer
-	}
-	if retryInterval <= 0 {
-		retryInterval = reapplyRetryInterval
 	}
 	if generation == nil {
 		generation = func() uint64 { return noConnection }
@@ -173,7 +168,7 @@ func newRestoredFollower(
 		hold:          hold,
 		isConnected:   isConnected,
 		reapply:       reapply,
-		retryInterval: retryInterval,
+		retryInterval: reapplyRetryInterval,
 		newTimer:      newTimer,
 		generation:    generation,
 		wake:          make(chan struct{}, 1),

@@ -196,7 +196,6 @@ func setupRetryHarness(t *testing.T, name string) *retryHarness {
 		h.hold,
 		b.isConnected,
 		func() error { return firewall.ReapplyBackend(name) },
-		reapplyRetryInterval,
 		h.clock.newTimer,
 		nil,
 	)
@@ -789,7 +788,6 @@ func TestFirewallVPPAdoptedReappliesTables(t *testing.T) {
 		h.hold,
 		h.tb.backend.isConnected,
 		func() error { return firewall.ReapplyBackend(name) },
-		reapplyRetryInterval,
 		h.clock.newTimer,
 		nil,
 	)
