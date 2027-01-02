@@ -5,13 +5,18 @@ package trafficnetlink
 import "github.com/ze-software/ze/internal/core/diagnostic"
 
 const (
+	trafficReportSource                        = "traffic"
 	codeDoctorTrafficIngressPolicerUnavailable = "doctor-traffic-ingress-policer-unavailable"
 	codeDoctorTrafficIngressPolicerUnknown     = "doctor-traffic-ingress-policer-unknown"
 	codeDoctorTrafficQdiscUnavailable          = "doctor-traffic-qdisc-unavailable"
 	codeDoctorTrafficQdiscUnknown              = "doctor-traffic-qdisc-unknown"
 	codeDoctorTrafficFilterUnavailable         = "doctor-traffic-filter-unavailable"
 	codeDoctorTrafficFilterUnknown             = "doctor-traffic-filter-unknown"
+	codeDoctorTrafficRecreatedReapply          = "doctor-traffic-recreated-reapply"
+	recreatedReapplyFix                        = "ze request plugin restart traffic"
 	exampleDoctorJSON                          = "ze doctor '|' json"
+	exampleShowDoctor                          = "ze show doctor"
+	exampleShowWarnings                        = "ze show warnings"
 )
 
 // doctorDiagnosticCodes is the explanation metadata for the doctor codes this package owns.
@@ -64,12 +69,28 @@ var doctorDiagnosticCodes = []diagnostic.CodeMeta{
 		Examples:     []string{exampleDoctorJSON, "ze show diagnostic doctor-traffic-filter-unknown"},
 		RelatedCodes: []string{codeDoctorTrafficFilterUnavailable},
 	},
+	{
+		Code:  codeDoctorTrafficRecreatedReapply,
+		Title: "Traffic control reapply after a recreated kernel interface failed",
+		Description: "A managed kernel interface (such as a tunnel whose encapsulation changed) was deleted and recreated with a new interface index, dropping its traffic control qdisc and policers, and automatic re-application failed. " +
+			"Traffic on that interface passes without kernel rate limiting until traffic control is re-applied cleanly. Fix the underlying failure and run `" + recreatedReapplyFix + "`; the finding clears on the next successful apply or release.",
+		Examples: []string{exampleShowDoctor, exampleShowWarnings, "ze show diagnostic " + codeDoctorTrafficRecreatedReapply},
+	},
+}
+
+var doctorEventCodes = []diagnostic.EventCode{
+	{Code: codeDoctorTrafficRecreatedReapply},
 }
 
 func init() {
 	for _, meta := range doctorDiagnosticCodes {
 		if err := diagnostic.Register(meta); err != nil {
 			panic("BUG: trafficnetlink: doctor code registration refused: " + err.Error())
+		}
+	}
+	for _, event := range doctorEventCodes {
+		if err := diagnostic.RegisterEventCode(event); err != nil {
+			panic("BUG: trafficnetlink: doctor event code registration refused (" + event.Code + "): " + err.Error())
 		}
 	}
 }

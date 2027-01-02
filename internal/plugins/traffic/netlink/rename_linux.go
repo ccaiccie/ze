@@ -82,6 +82,7 @@ func (b *backend) followRenames() (map[string]string, error) {
 	rekey(b.classNames, moved)
 	rekey(b.defaultClasses, moved)
 	rekey(b.holders, moved)
+	rekey(b.applied, moved)
 	return moved, nil
 }
 

@@ -64,7 +64,9 @@ type backend struct {
 	snapshots        map[string]tcInterfaceSnapshot
 	classNames       map[string]map[uint32]string // osName -> handle -> Ze class name
 	defaultClasses   map[string]string            // osName -> Ze default class name
-	closed           bool                         // set by Close; every call that writes then answers errBackendClosed
+	applied          map[string]traffic.InterfaceQoS
+	recreated        *recreatedLinkFollower
+	closed           bool // set by Close; every call that writes then answers errBackendClosed
 
 	// kernelDevice answers the kernel device of a config name now
 	// (iface.ResolveDevice). Snapshots and holders are kept by that device. After an
@@ -100,7 +102,9 @@ func newBackend() (traffic.Backend, error) {
 	if loadErr != nil {
 		return nil, loadErr
 	}
-	return newBackendWithOps(netlinkOps{}, bootErr, bootID, snapshots), nil
+	b := newBackendWithOps(netlinkOps{}, bootErr, bootID, snapshots)
+	b.recreated = followRecreatedLinks(b)
+	return b, nil
 }
 
 func newBackendWithOps(ops tcOps, snapshotReadyErr error, bootID string, snapshots map[string]tcInterfaceSnapshot) *backend {
@@ -114,9 +118,27 @@ func newBackendWithOps(ops tcOps, snapshotReadyErr error, bootID string, snapsho
 		snapshots:        snapshots,
 		classNames:       map[string]map[uint32]string{},
 		defaultClasses:   map[string]string{},
+		applied:          map[string]traffic.InterfaceQoS{},
 		kernelDevice:     iface.ResolveDevice,
 		holders:          map[string]string{},
 	}
+}
+
+func cloneInterfaceQoS(in traffic.InterfaceQoS) traffic.InterfaceQoS {
+	out := in
+	out.Qdisc.Stats = nil
+	if len(in.Qdisc.Classes) == 0 {
+		out.Qdisc.Classes = nil
+		return out
+	}
+	classes := make([]traffic.TrafficClass, len(in.Qdisc.Classes))
+	for i, tc := range in.Qdisc.Classes {
+		tc.Stats = nil
+		tc.Filters = slices.Clone(tc.Filters)
+		classes[i] = tc
+	}
+	out.Qdisc.Classes = classes
+	return out
 }
 
 // Apply programs traffic control configuration on each named interface: snapshot the original
@@ -159,10 +181,14 @@ func (b *backend) Apply(ctx context.Context, desired map[string]traffic.Interfac
 		return err
 	}
 	for _, name := range names {
+		link := links[name]
 		qos := desired[name]
-		if err := b.applyInterface(links[name], &qos); err != nil {
+		if err := b.applyInterface(link, &qos); err != nil {
 			return fmt.Errorf("trafficnetlink: interface %q: %w", name, err)
 		}
+		osName := link.Attrs().Name
+		b.applied[osName] = cloneInterfaceQoS(qos)
+		clearRecreatedReapplyWarning(osName)
 	}
 	if err := b.releaseMoved(current); err != nil {
 		return fmt.Errorf("release the devices these interfaces no longer select: %w", err)
@@ -725,6 +751,8 @@ func (b *backend) forgetDevice(device string) error {
 	delete(b.classNames, device)
 	delete(b.defaultClasses, device)
 	delete(b.holders, device)
+	delete(b.applied, device)
+	clearRecreatedReapplyWarning(device)
 	return nil
 }
 
@@ -1176,15 +1204,28 @@ func resolveDefaultClass(root netlink.Qdisc, classNames map[uint32]string, defau
 // through it afterwards.
 func (b *backend) Close() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.closed {
+		b.mu.Unlock()
 		return errBackendClosed
 	}
 	b.closed = true
+	follower := b.recreated
+	b.recreated = nil
+	if follower != nil {
+		follower.Stop()
+	}
+	for device := range b.applied {
+		clearRecreatedReapplyWarning(device)
+	}
 	err := b.releaseDevices(func() []string { return sortedSnapshotNames(b.snapshots) })
 	clear(b.classNames)
 	clear(b.defaultClasses)
 	clear(b.holders)
+	clear(b.applied)
+	b.mu.Unlock()
+	if follower != nil {
+		follower.Wait()
+	}
 	return err
 }
 
