@@ -26,7 +26,20 @@ import (
 //
 // Comments do not change configuration. Comparison ignores them without copying
 // or sorting either input; retained nodes keep their original comments and order.
+// Call PruneUnchangedWithComments when comment edits should also keep a node.
 func PruneUnchanged(tree, baseline *Tree, schema *Schema) {
+	pruneUnchanged(tree, baseline, schema, false)
+}
+
+// PruneUnchangedWithComments behaves like PruneUnchanged, except that
+// differences in comments attached to a statement, block, or leaf-list member
+// also mark that node changed so callers such as `show | compare comments`
+// retain comment-only edits.
+func PruneUnchangedWithComments(tree, baseline *Tree, schema *Schema) {
+	pruneUnchanged(tree, baseline, schema, true)
+}
+
+func pruneUnchanged(tree, baseline *Tree, schema *Schema, includeComments bool) {
 	if tree == nil {
 		return
 	}
@@ -36,7 +49,7 @@ func PruneUnchanged(tree, baseline *Tree, schema *Schema) {
 	if schema == nil {
 		return
 	}
-	pruneUnchangedNode(tree, baseline, schema.root)
+	pruneUnchangedNode(tree, baseline, schema.root, includeComments)
 }
 
 // WithoutComments answers a copy of tree with every comment removed for visual
@@ -50,34 +63,35 @@ func WithoutComments(tree *Tree) *Tree {
 
 // pruneUnchangedNode walks the finite parsed tree with its schema. A container
 // emptied by this walk is context, not an intentional empty-container edit.
-func pruneUnchangedNode(tree, baseline *Tree, node Node) {
+func pruneUnchangedNode(tree, baseline *Tree, node Node, includeComments bool) {
 	cp, ok := node.(ChildProvider)
 	if !ok {
 		return
 	}
 	for _, name := range cp.Children() {
 		child := cp.Get(name)
-		if pruneChildEqual(tree, baseline, name, child) {
+		if pruneChildEqualWithComments(tree, baseline, name, child, includeComments) {
 			removeChild(tree, name)
 			continue
 		}
 		sub, base := tree.GetContainer(name), baseline.GetContainer(name)
 		if sub != nil && base != nil {
 			hadChildren := !pruneTreeEmpty(sub)
-			pruneUnchangedNode(sub, base, child)
-			if hadChildren && pruneTreeEmpty(sub) && sub.IsInactive() == base.IsInactive() {
+			pruneUnchangedNode(sub, base, child, includeComments)
+			commentsMatch := !includeComments || blockCommentsEqual(sub, base)
+			if hadChildren && pruneTreeEmpty(sub) && sub.IsInactive() == base.IsInactive() && commentsMatch {
 				tree.RemoveContainer(name)
 			}
 		}
-		pruneUnchangedListEntries(tree, baseline, name, child)
+		pruneUnchangedListEntries(tree, baseline, name, child, includeComments)
 	}
-	pruneUnchangedExtraValues(tree, baseline, cp.Children())
+	pruneUnchangedExtraValues(tree, baseline, cp.Children(), includeComments)
 }
 
 // pruneUnchangedListEntries handles every keyed representation, including Flex
 // and InlineList. A changed relative order keeps the whole list as order context;
 // an insertion or deletion alone still prunes unchanged common entries.
-func pruneUnchangedListEntries(tree, baseline *Tree, name string, node Node) {
+func pruneUnchangedListEntries(tree, baseline *Tree, name string, node Node, includeComments bool) {
 	entries, baseEntries := tree.GetList(name), baseline.GetList(name)
 	if list, ok := node.(*ListNode); ok && list.UserOrdered {
 		if pruneListReordered(tree, baseline, name) {
@@ -96,13 +110,14 @@ func pruneUnchangedListEntries(tree, baseline *Tree, name string, node Node) {
 		if tree.ListEntryKey(name, key) != baseline.ListEntryKey(name, key) {
 			continue
 		}
-		if SubtreesEqual(entry, base, node) {
+		if subtreesEqual(entry, base, node, includeComments) {
 			tree.RemoveListEntry(name, key)
 			continue
 		}
 		hadChildren := !pruneTreeEmpty(entry)
-		pruneUnchangedNode(entry, base, node)
-		if hadChildren && pruneTreeEmpty(entry) && entry.IsInactive() == base.IsInactive() {
+		pruneUnchangedNode(entry, base, node, includeComments)
+		commentsMatch := !includeComments || blockCommentsEqual(entry, base)
+		if hadChildren && pruneTreeEmpty(entry) && entry.IsInactive() == base.IsInactive() && commentsMatch {
 			tree.RemoveListEntry(name, key)
 		}
 	}
@@ -160,7 +175,7 @@ func pruneListReordered(tree, baseline *Tree, name string) bool {
 // pruneUnchangedExtraValues prunes values absent from the schema's children list
 // (containers marked ze:allow-unknown-fields). serializeExtraValues renders these,
 // so they need the same treatment as schema-known leaves.
-func pruneUnchangedExtraValues(tree, baseline *Tree, children []string) {
+func pruneUnchangedExtraValues(tree, baseline *Tree, children []string, includeComments bool) {
 	schemaNames := make(map[string]bool, len(children))
 	for _, name := range children {
 		schemaNames[name] = true
@@ -172,7 +187,8 @@ func pruneUnchangedExtraValues(tree, baseline *Tree, children []string) {
 		}
 		tv, tok := tree.Get(k)
 		bv, bok := baseline.Get(k)
-		if tok && bok && tv == bv && tree.IsLeafInactive(k) == baseline.IsLeafInactive(k) {
+		commentsMatch := !includeComments || leafCommentsEqual(tree, baseline, k)
+		if tok && bok && tv == bv && tree.IsLeafInactive(k) == baseline.IsLeafInactive(k) && commentsMatch {
 			tree.removeValue(k)
 		}
 	}
@@ -184,6 +200,16 @@ func pruneUnchangedExtraValues(tree, baseline *Tree, children []string) {
 // It never mutates either tree. Recursion follows the finite parsed tree; locks
 // are acquired parent before child, as in Tree.Clone.
 func SubtreesEqual(tree, baseline *Tree, node Node) bool {
+	return subtreesEqual(tree, baseline, node, false)
+}
+
+// SubtreesEqualWithComments compares two trees using the same rules as
+// SubtreesEqual, plus all block, leaf, and member comments attached to nodes.
+func SubtreesEqualWithComments(tree, baseline *Tree, node Node) bool {
+	return subtreesEqual(tree, baseline, node, true)
+}
+
+func subtreesEqual(tree, baseline *Tree, node Node, includeComments bool) bool {
 	if pruneNodeEphemeral(node) {
 		return true
 	}
@@ -203,23 +229,26 @@ func SubtreesEqual(tree, baseline *Tree, node Node) bool {
 	if tree.inactive != baseline.inactive {
 		return false
 	}
+	if includeComments && !tree.comments.equal(baseline.comments) {
+		return false
+	}
 	cp, modeled := node.(ChildProvider)
 	if modeled {
 		for _, name := range cp.Children() {
-			if !pruneChildEqualLocked(tree, baseline, name, cp.Get(name)) {
+			if !pruneChildEqualLocked(tree, baseline, name, cp.Get(name), includeComments) {
 				return false
 			}
 		}
 	}
 	// Unknown fields are scalar values in the printer. Do not compare mirrors
 	// of modeled leaf-lists here: their member store is authoritative.
-	return pruneExtraValuesEqual(tree, baseline, node) &&
-		pruneExtraValuesEqual(baseline, tree, node)
+	return pruneExtraValuesEqual(tree, baseline, node, includeComments) &&
+		pruneExtraValuesEqual(baseline, tree, node, includeComments)
 }
 
 // pruneExtraValuesEqual requires both read locks. Checking both directions
 // distinguishes an absent field from an intentionally empty scalar.
-func pruneExtraValuesEqual(tree, baseline *Tree, node Node) bool {
+func pruneExtraValuesEqual(tree, baseline *Tree, node Node, includeComments bool) bool {
 	schema, modeled := node.(ChildProvider)
 	_, freeform := node.(*FreeformNode)
 	for name, value := range tree.values {
@@ -238,6 +267,9 @@ func pruneExtraValuesEqual(tree, baseline *Tree, node Node) bool {
 			return false
 		}
 		if tree.inactiveValues[name] != baseline.inactiveValues[name] {
+			return false
+		}
+		if includeComments && !leafCommentsEqualLocked(tree, baseline, name) {
 			return false
 		}
 	}
@@ -284,14 +316,18 @@ func pruneNodeEphemeral(node Node) bool {
 }
 
 func pruneChildEqual(tree, baseline *Tree, name string, node Node) bool {
+	return pruneChildEqualWithComments(tree, baseline, name, node, false)
+}
+
+func pruneChildEqualWithComments(tree, baseline *Tree, name string, node Node, includeComments bool) bool {
 	tree.mu.RLock()
 	defer tree.mu.RUnlock()
 	baseline.mu.RLock()
 	defer baseline.mu.RUnlock()
-	return pruneChildEqualLocked(tree, baseline, name, node)
+	return pruneChildEqualLocked(tree, baseline, name, node, includeComments)
 }
 
-func pruneChildEqualLocked(tree, baseline *Tree, name string, node Node) bool {
+func pruneChildEqualLocked(tree, baseline *Tree, name string, node Node, includeComments bool) bool {
 	if pruneNodeEphemeral(node) {
 		return true
 	}
@@ -304,10 +340,13 @@ func pruneChildEqualLocked(tree, baseline *Tree, name string, node Node) bool {
 	if !maps.Equal(tree.inactiveMembers[name], baseline.inactiveMembers[name]) {
 		return false
 	}
-	if !SubtreesEqual(tree.containers[name], baseline.containers[name], node) {
+	if includeComments && !leafCommentsEqualLocked(tree, baseline, name) {
 		return false
 	}
-	return pruneListsEqual(tree, baseline, name, node)
+	if !subtreesEqual(tree.containers[name], baseline.containers[name], node, includeComments) {
+		return false
+	}
+	return pruneListsEqual(tree, baseline, name, node, includeComments)
 }
 
 // pruneScalarEqual projects each schema kind onto the value its printer reads.
@@ -377,7 +416,7 @@ func pruneFlexValuesEqual(tree, baseline *Tree, name string) bool {
 }
 
 // pruneListsEqual requires both parents' read locks; entries lock themselves.
-func pruneListsEqual(tree, baseline *Tree, name string, node Node) bool {
+func pruneListsEqual(tree, baseline *Tree, name string, node Node, includeComments bool) bool {
 	entries, baseEntries := tree.lists[name], baseline.lists[name]
 	if len(entries) != len(baseEntries) {
 		return false
@@ -393,7 +432,7 @@ func pruneListsEqual(tree, baseline *Tree, name string, node Node) bool {
 		if tree.listEntryKeyLocked(name, key) != baseline.listEntryKeyLocked(name, key) {
 			return false
 		}
-		if !SubtreesEqual(entry, baseEntries[key], node) {
+		if !subtreesEqual(entry, baseEntries[key], node, includeComments) {
 			return false
 		}
 	}

@@ -282,3 +282,79 @@ func (c *blockComments) appendFrom(other blockComments) {
 	c.Head = append(c.Head, other.Head...)
 	c.Closing = append(c.Closing, other.Closing...)
 }
+
+func (c statementComments) equal(other statementComments) bool {
+	if !slices.Equal(c.Leading, other.Leading) {
+		return false
+	}
+	return slices.Equal(c.Trailing, other.Trailing)
+}
+
+func (c blockComments) equal(other blockComments) bool {
+	if !c.Statement.equal(other.Statement) {
+		return false
+	}
+	if !slices.Equal(c.Opening, other.Opening) {
+		return false
+	}
+	if !slices.Equal(c.Head, other.Head) {
+		return false
+	}
+	return slices.Equal(c.Closing, other.Closing)
+}
+
+// blockCommentsEqual reports whether two non-nil trees hold identical block
+// comments without locking the same tree twice when tree == baseline.
+func blockCommentsEqual(tree, baseline *Tree) bool {
+	if tree == baseline {
+		return true
+	}
+	if tree == nil {
+		return false
+	}
+	if baseline == nil {
+		return false
+	}
+	tree.mu.RLock()
+	defer tree.mu.RUnlock()
+	baseline.mu.RLock()
+	defer baseline.mu.RUnlock()
+	return tree.comments.equal(baseline.comments)
+}
+
+// leafCommentsEqual reports whether every comment slot for leaf name (including
+// inactive member lines) matches between tree and baseline.
+func leafCommentsEqual(tree, baseline *Tree, name string) bool {
+	if tree == baseline {
+		return true
+	}
+	tree.mu.RLock()
+	defer tree.mu.RUnlock()
+	baseline.mu.RLock()
+	defer baseline.mu.RUnlock()
+	return leafCommentsEqualLocked(tree, baseline, name)
+}
+
+func leafCommentsEqualLocked(tree, baseline *Tree, name string) bool {
+	for key, found := range tree.leafComments {
+		if key.name != name {
+			continue
+		}
+		var base statementComments
+		if other := baseline.leafComments[key]; other != nil {
+			base = *other
+		}
+		if !found.equal(base) {
+			return false
+		}
+	}
+	for key, found := range baseline.leafComments {
+		if key.name != name {
+			continue
+		}
+		if _, exists := tree.leafComments[key]; !exists && !found.empty() {
+			return false
+		}
+	}
+	return true
+}
