@@ -1,0 +1,147 @@
+From: Ze contributors
+Subject: [PATCH] linux-cp, pppoe: support 802.1ad VLAN interfaces
+
+Type: fix
+
+linux-cp's lcp_router_link_add hardcoded sub-interface flags 18
+(SUB_IF_API_FLAG_ONE_TAG | SUB_IF_API_FLAG_EXACT_MATCH, i.e. 802.1Q)
+when creating VPP sub-interfaces for Linux VLANs, ignoring
+rtnl_link_vlan_get_protocol(rl). Frames arriving with an 802.1ad
+(0x88a8) outer tag matched no sub-interface and were dropped with
+"unknown vlan".
+
+PPPoE encapsulation (pppoe_build_rewrite in pppoe.c), decapsulation
+(pppoe_input_node in pppoe_decap.c), and bound frame validation
+(pppoe_frame_parse in pppoe_frame.h) also hardcoded ETHERNET_TYPE_VLAN
+(0x8100), misparsing or mis-tagging 802.1ad frames.
+
+Pass SUB_IF_API_FLAG_DOT1AD when the Linux VLAN protocol is
+ETH_P_8021AD, emit ETHERNET_TYPE_DOT1AD on 802.1ad PPPoE rewrites,
+and accept any tagged frame via ethernet_frame_is_tagged() in PPPoE
+decap and frame parsing.
+
+Adapted from VyOS T9827 (vyos/vyos-vpp-patches commit
+09bb876459a188e7338bde603ca872e331c36434) to VPP v26.06 on top of
+0117-0120 and Ze's 0099 pppoe_frame.h.
+
+This change is released under the Apache License, Version 2.0, the licence
+of the VPP code it modifies (LICENSE in this directory).
+
+Upstream: https://github.com/FDio/vpp at c3200b88dc46bd380f00a49ca3392a102cc1980b
+(tag v26.06).
+
+diff --git a/src/plugins/linux-cp/lcp_router.c b/src/plugins/linux-cp/lcp_router.c
+--- a/src/plugins/linux-cp/lcp_router.c
++++ b/src/plugins/linux-cp/lcp_router.c
+@@ -5,6 +5,7 @@
+ 
+ #include <sys/socket.h>
+ #include <linux/if.h>
++#include <linux/if_ether.h>
+ #include <linux/mpls.h>
+ 
+ #include <vlib/unix/plugin.h>
+@@ -28,6 +29,7 @@
+ #include <vnet/ip/ip6_ll_table.h>
+ #include <vnet/ip-neighbor/ip_neighbor.h>
+ #include <vnet/ip/ip6_link.h>
++#include <vnet/interface_types.api_types.h>
+ 
+ typedef struct lcp_router_table_t_
+ {
+@@ -414,34 +416,37 @@ lcp_router_link_add (struct rtnl_link *rl, void *ctx)
+ 	  u32 sub_phy_sw_if_index, sub_host_sw_if_index;
+ 	  const lcp_itf_pair_t *lip;
+ 	  lcp_itf_pair_t *sub_lip;
++	  u32 flags = SUB_IF_API_FLAG_ONE_TAG | SUB_IF_API_FLAG_EXACT_MATCH;
+ 	  int vlan;
+ 	  int rv;
+ 	  f64 dump_ts;
+ 	  u8 *ns = 0; /* FIXME */
+ 
+ 	  lip = lcp_itf_pair_get (lipi);
+ 
+ 	  vlan = rtnl_link_vlan_get_id (rl);
++	  if (rtnl_link_vlan_get_protocol (rl) == htons (ETH_P_8021AD))
++	    flags |= SUB_IF_API_FLAG_DOT1AD;
+ 
+ 	  /* create the vlan interface on the parent phy */
+ 	  lcp_itf_vlan_import_begin (lip->lip_phy_sw_if_index, vlan);
+-	  rv = vnet_create_sub_interface (lip->lip_phy_sw_if_index, vlan, 18, 0,
+-					  vlan, &sub_phy_sw_if_index);
++	  rv = vnet_create_sub_interface (lip->lip_phy_sw_if_index, vlan, flags,
++					  0, vlan, &sub_phy_sw_if_index);
+ 	  lcp_itf_vlan_import_end ();
+ 	  if (rv)
+ 	    {
+ 	      LCP_ROUTER_INFO ("failed create phy vlan: %s on %U",
+ 			       rtnl_link_get_name (rl),
+ 			       format_vnet_sw_if_index_name, vnet_get_main (),
+ 			       lip->lip_phy_sw_if_index);
+ 	      return;
+ 	    }
+ 
+ 	  /* pool could grow during the previous operation */
+ 	  lip = lcp_itf_pair_get (lipi);
+ 
+ 	  /* create the vlan interface on the parent host */
+-	  if (vnet_create_sub_interface (lip->lip_host_sw_if_index, vlan, 18,
++	  if (vnet_create_sub_interface (lip->lip_host_sw_if_index, vlan, flags,
+ 					 0, vlan, &sub_host_sw_if_index))
+ 	    {
+ 	      LCP_ROUTER_INFO ("failed create vlan: %s on %U",
+diff --git a/src/plugins/pppoe/pppoe.c b/src/plugins/pppoe/pppoe.c
+--- a/src/plugins/pppoe/pppoe.c
++++ b/src/plugins/pppoe/pppoe.c
+@@ -118,7 +118,8 @@ pppoe_build_rewrite (vnet_main_t * vnm,
+     {
+       if (si->sub.eth.flags.one_tag == 1)
+ 	{
+-	  eth_hdr->type = clib_host_to_net_u16 (ETHERNET_TYPE_VLAN);
++	  eth_hdr->type = clib_host_to_net_u16 (
++	    si->sub.eth.flags.dot1ad ? ETHERNET_TYPE_DOT1AD : ETHERNET_TYPE_VLAN);
+ 	  ethernet_vlan_header_t *vlan =
+ 	    (ethernet_vlan_header_t *) (eth_hdr + 1);
+ 	  vlan->type = clib_host_to_net_u16 (ETHERNET_TYPE_PPPOE_SESSION);
+diff --git a/src/plugins/pppoe/pppoe_decap.c b/src/plugins/pppoe/pppoe_decap.c
+--- a/src/plugins/pppoe/pppoe_decap.c
++++ b/src/plugins/pppoe/pppoe_decap.c
+@@ -167,7 +167,7 @@ VLIB_NODE_FN (pppoe_input_node) (vlib_main_t * vm,
+ 
+ 		  /* get pppoe header */
+ 		  type0 = clib_net_to_host_u16(h0->type);
+-		  if(type0 == ETHERNET_TYPE_VLAN){
++		  if(ethernet_frame_is_tagged (type0)){
+ 			  vlan0 = (ethernet_vlan_header_t *)(h0+1);
+ 			  type0 = clib_net_to_host_u16(vlan0->type);
+ 			  pppoe0 = (pppoe_header_t*)(vlan0+1);
+@@ -272,7 +272,7 @@ VLIB_NODE_FN (pppoe_input_node) (vlib_main_t * vm,
+ 
+ 		  /* get pppoe header */
+ 		  type1 = clib_net_to_host_u16(h1->type);
+-		  if(type1 == ETHERNET_TYPE_VLAN){
++		  if(ethernet_frame_is_tagged (type1)){
+ 			  vlan1 = (ethernet_vlan_header_t *)(h1+1);
+ 			  type1 = clib_net_to_host_u16(vlan1->type);
+ 			  pppoe1 = (pppoe_header_t*)(vlan1+1);
+@@ -409,7 +409,7 @@ VLIB_NODE_FN (pppoe_input_node) (vlib_main_t * vm,
+ 
+ 		  /* get pppoe header */
+ 		  type0 = clib_net_to_host_u16(h0->type);
+-		  if(type0 == ETHERNET_TYPE_VLAN){
++		  if(ethernet_frame_is_tagged (type0)){
+ 			  vlan0 = (ethernet_vlan_header_t *)(h0+1);
+ 			  type0 = clib_net_to_host_u16(vlan0->type);
+ 			  pppoe0 = (pppoe_header_t*)(vlan0+1);
+diff --git a/src/plugins/pppoe/pppoe_frame.h b/src/plugins/pppoe/pppoe_frame.h
+--- a/src/plugins/pppoe/pppoe_frame.h
++++ b/src/plugins/pppoe/pppoe_frame.h
+@@ -47,7 +47,7 @@ pppoe_frame_parse (vlib_main_t *vm, vlib_buffer_t *b, pppoe_frame_t *out)
+     return 0;
+   ethernet_header_t *ethernet = vlib_buffer_get_current (b);
+   u16 type = clib_net_to_host_u16 (ethernet->type);
+-  if (type == ETHERNET_TYPE_VLAN)
++  if (ethernet_frame_is_tagged (type))
+     {
+       ethernet_bytes += sizeof (ethernet_vlan_header_t);
+       if (!pppoe_frame_pullup (vm, b, ethernet_bytes))
