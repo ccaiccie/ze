@@ -2,6 +2,7 @@
 # Question: docs/guide/logging.md promises that a reload updates the log levels at once. Does it?
 # VALIDATES: after `commit now`, `show log levels` has the new level without a restart.
 # PREVENTS: a level that only a restart applies, while the commit is accepted in silence.
+# accept-only: every assertion (has warn, lacks debug, has debug) runs inside the plugin/session-editor script
 option=storage:value=disk
 option=timeout:value=90s
 
